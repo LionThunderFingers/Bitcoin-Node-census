@@ -1189,7 +1189,7 @@ const ssIso = n => new Date(n * 864e5).toISOString().slice(0, 10);
 const ssLabel = s => MONTHS[+s.slice(5, 7) - 1] + " " + (+s.slice(8));
 const ssP1 = v => v.toFixed(1);
 const ssGroupLabel = g => g === "other" ? "other (renamed builds)" : g;
-const ssTypeLabel = g => g === "other" ? "other types" : g.replace(/[-_]/g, " ");
+const ssTypeLabel = g => g === "other" ? "other kinds" : g.replace(/[-_]/g, " ");
 
 function renderSpamShare(d) {
   const sec = $("spamShareSection");
@@ -1345,7 +1345,7 @@ function ssLegend(S) {
   for (const g of S.groups) add(ssSwatch(S, g), ssGroupLabel(g));
   if (S.types.length) {
     items.push(el("li", { class: "brk", "aria-hidden": "true" }));
-    items.push(el("li", { class: "lbl" }, "spam by type:"));
+    items.push(el("li", { class: "lbl" }, "spam by kind:"));
     for (const g of S.types) {
       add(ssTypeSwatch(S, g), ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : ""));
       if (S.newTypes.includes(g)) items[items.length - 1].classList.add("ss-unk");
@@ -1399,7 +1399,7 @@ function drawSpamChart() {
   const halo = SS_STYLE.halo;
 
   const svg = ssSvg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img",
-    "aria-label": "Daily spam share of block weight" + (S.types.length ? " split by spam type" : "") +
+    "aria-label": "Daily spam share of block weight" + (S.types.length ? " split by spam kind" : "") +
       ", with each era's average, above stacked node version shares, " +
       days[0].date + " to " + days[N - 1].date });
   const defs = ssSvg("defs");
@@ -1603,7 +1603,7 @@ function drawSpamChart() {
   if (S.groups.includes("other")) bits.push((bits.length ? "other (hatched grey)" : "Other (hatched grey)") + " at " + om.toFixed(1) + "%");
   const thin = pm < 10 && om < 10 && bits.length;
   const tnote = !S.types.length ? "" :
-    "Spam is split by type where cesspool.lol names it; unknown (red) is spam it has no type for, so a jump there, or a type that was never seen before, is the first sign of a new spam method." +
+    "Spam is split by kind where cesspool.lol names it; unknown (red) is spam it has no kind for, so a jump there, or a kind that was never seen before, is the first sign of a new spam method." +
     (S.newTypes.length ? " New in the last 7 days: " + S.newTypes.map(ssTypeLabel).join(", ") + "." : "") +
     " Days without a split show the plain line. ";
   $("ssHint").textContent = tnote + (bits.length ?bits.join(" and ") + (thin
@@ -1645,14 +1645,14 @@ function ssReadout(S, d, i) {
   const parts = [hd, sp];
   if (S.types.length) {
     if (d.w !== null && !d.t) {
-      parts.push(el("div", { class: "tt" }, "No spam-type split for this day (not every block carried one)."));
+      parts.push(el("div", { class: "tt" }, "No spam-kind split for this day (not every block carried one)."));
     } else if (d.t) {
       const tl = el("ul", { class: "ty" });
       S.types.forEach((g, gi) => {
         tl.append(el("li", { class: g === "unknown" ? "unk" : "" }, ssTypeSwatch(S, g), el("b", null, ssP1(d.t[gi]) + "%"),
           el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : ""))));
       });
-      parts.push(el("div", { class: "tt" }, "Spam share by type, percent of the day's block weight"), tl,
+      parts.push(el("div", { class: "tt" }, "Spam share by kind, percent of the day's block weight"), tl,
         el("div", { class: "tt" }, "Node versions"));
     }
   }
@@ -1706,7 +1706,7 @@ function drawSpamHeadline(S) {
   if (lastDay) head += " · whole day " + ssLabel(lastDay.date) + ": " + ssP1(lastDay.w) + "%";
   const nodes = [head, src];
   if (S.haveChart && S.types.length && S.last24t) {
-    const line = el("span", { class: "ss-src" }, "Last 24 h by type: ");
+    const line = el("span", { class: "ss-src" }, "Last 24 h by kind: ");
     S.types.forEach((g, gi) => {
       if (gi) line.append(" · ");
       const part = el("span", { class: g === "unknown" ? "ss-unk" : "" }, ssTypeLabel(g) + " " + ssP1(S.last24t[gi]) + "%");
