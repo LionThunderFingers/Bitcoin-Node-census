@@ -16,9 +16,9 @@ The partial UTC day of the newest block is never a daily point; `last24h` is its
 Every time reference is the newest block's time, never the wall clock, so the same inputs
 always give the same output. The cache is treated as untrusted input and re-validated here.
 
-Spam by type (additive): when cached blocks carry cesspool's `sewage_by_type` map ({type id:
-sewage weight}), a day with EVERY block mapped gets `t`: each type's share of that day's whole
-block weight in percent, in the order of the top-level `types` (up to 6 types by peak daily share,
+Spam by kind (additive): when cached blocks carry cesspool's `sewage_by_kind` map ({kind id:
+sewage weight}), a day with EVERY block mapped gets `t`: each kind's share of that day's whole
+block weight in percent, in the order of the top-level `types` (up to 6 kinds by peak daily share,
 `unknown` always kept when present, the rest folded into "other", last). A day with any
 unmapped block has no `t` (partial coverage would understate). `last24h.t` works the same way.
 Without any maps `types` is [] and no `t` appears.
@@ -47,8 +47,8 @@ SMALL_SAMPLE_NODES = 250  # census days with fewer rated-good nodes are drawn ha
 _MAX_BYTES = 2 * 1024 * 1024
 _HASH = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
-_TYPE_ID = re.compile(r"[a-z0-9_-]{1,40}")
-MAX_TYPE_BANDS = 6        # spam types drawn as their own band; the rest fold into "other"
+_KIND_ID = re.compile(r"[a-z0-9_-]{1,40}")
+MAX_KIND_BANDS = 6        # spam kinds drawn as their own band; the rest fold into "other"
 _BATCH_NAME = re.compile(r"([0-9]{1,7})\.json")
 _PLUMB = re.compile(r"plumb", re.I)
 # first version-looking token (two-digit major, so dates like 11.16.2026 never match)
@@ -78,21 +78,21 @@ def _valid_block(obj, lo, hi):
     if not _is_int(w) or not (1 <= w <= 4000000):
         return None
     out = {"height": h, "hash": hsh, "time": t, "sewage_share": float(share), "weight": w}
-    if "sewage_by_type" in obj:
-        m = _valid_type_map(obj["sewage_by_type"], w)
+    if "sewage_by_kind" in obj:
+        m = _valid_kind_map(obj["sewage_by_kind"], w)
         if m is not None:
-            out["sewage_by_type"] = m
+            out["sewage_by_kind"] = m
     return out
 
 
-def _valid_type_map(m, weight):
-    """sewage_by_type ({type id: integer weight}) re-validated like tools/cesspool-fetch.py does,
-    or None (the block is still used, just without a type split)."""
+def _valid_kind_map(m, weight):
+    """sewage_by_kind ({kind id: integer weight}) re-validated like tools/cesspool-fetch.py does,
+    or None (the block is still used, just without a kind split)."""
     if not isinstance(m, dict) or len(m) > 64:
         return None
     total = 0
     for k, v in m.items():
-        if not isinstance(k, str) or not _TYPE_ID.fullmatch(k):
+        if not isinstance(k, str) or not _KIND_ID.fullmatch(k):
             return None
         if not _is_int(v) or not (0 <= v <= 4000000):
             return None
@@ -218,12 +218,12 @@ def last_24h(blocks):
     return {"blocks": len(win), "share": round(_weighted(win), 4)}
 
 
-def type_weights(blocks):
-    """{type id: summed sewage weight} over `blocks`, or None unless EVERY block carries a
-    sewage_by_type map (partial coverage would understate the shares)."""
+def kind_weights(blocks):
+    """{kind id: summed sewage weight} over `blocks`, or None unless EVERY block carries a
+    sewage_by_kind map (partial coverage would understate the shares)."""
     tw = {}
     for b in blocks:
-        m = b.get("sewage_by_type")
+        m = b.get("sewage_by_kind")
         if m is None:
             return None
         for k, v in m.items():
@@ -231,12 +231,12 @@ def type_weights(blocks):
     return tw
 
 
-def type_bands(days):
-    """Band order for the type split from a list of (type weights, day block weight) pairs, one
-    per fully covered day: up to MAX_TYPE_BANDS types ranked by PEAK daily share (max over days
-    of type weight / day weight), highest first (ties by id), so a type that spikes for a couple
+def kind_bands(days):
+    """Band order for the kind split from a list of (kind weights, day block weight) pairs, one
+    per fully covered day: up to MAX_KIND_BANDS kinds ranked by PEAK daily share (max over days
+    of kind weight / day weight), highest first (ties by id), so a kind that spikes for a couple
     of days gets its own band even if small in total. `unknown` is always included when it has
-    any weight; the rest fold into "other", last, when used. A real type literally called
+    any weight; the rest fold into "other", last, when used. A real kind literally called
     "other" is folded too."""
     peak = {}
     used = set()
@@ -246,15 +246,15 @@ def type_bands(days):
                 used.add(k)
                 peak[k] = max(peak.get(k, 0.0), v / dw)
     cand = sorted((k for k in peak if k != "other"), key=lambda k: (-peak[k], k))
-    keep = cand[:MAX_TYPE_BANDS]
+    keep = cand[:MAX_KIND_BANDS]
     if "unknown" in cand and "unknown" not in keep:
-        keep = sorted(keep[:MAX_TYPE_BANDS - 1] + ["unknown"], key=lambda k: (-peak[k], k))
+        keep = sorted(keep[:MAX_KIND_BANDS - 1] + ["unknown"], key=lambda k: (-peak[k], k))
     if any(k not in keep for k in used):
         keep.append("other")
     return keep
 
 
-def type_shares(tw, total_weight, types):
+def kind_shares(tw, total_weight, types):
     """Each band's share of `total_weight` in percent (_pct), in `types` order; everything not
     named in `types` goes to "other"."""
     named = set(types)
@@ -427,14 +427,14 @@ def build(cache_dir, census_lines, releases=None):
     groups = version_groups(day_counts, [m["v"] for m in marks])
     vset = set(groups)
 
-    # spam by type: only days where every block carries sewage_by_type
-    dtw = {d: type_weights(bs) for d, bs in byday.items()}
-    types = type_bands([(tw, sum(b["weight"] for b in byday[d])) for d, tw in dtw.items() if tw is not None])
+    # spam by kind: only days where every block carries sewage_by_kind
+    dtw = {d: kind_weights(bs) for d, bs in byday.items()}
+    types = kind_bands([(tw, sum(b["weight"] for b in byday[d])) for d, tw in dtw.items() if tw is not None])
     if types and out["last24h"] is not None:
         win = _last_24h_blocks(blocks)
-        tw = type_weights(win)
+        tw = kind_weights(win)
         if tw is not None:
-            out["last24h"]["t"] = type_shares(tw, sum(b["weight"] for b in win), types)
+            out["last24h"]["t"] = kind_shares(tw, sum(b["weight"] for b in win), types)
 
     days = []
     for d in range(first, last + 1):
@@ -443,7 +443,7 @@ def build(cache_dir, census_lines, releases=None):
         if bs:
             row.update(w=_pct(_weighted(bs)), m=_pct(_mean(bs)), n=len(bs))
             if types and dtw[d] is not None:
-                row["t"] = type_shares(dtw[d], sum(b["weight"] for b in bs), types)
+                row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
         else:
             row["n"] = 0
         if d in day_counts:
@@ -711,7 +711,7 @@ def _run_self_test():
                 t = D0 + i * _DAY
                 b1, b2 = blk(100 + 4 * i, t + 10, 0.5, 1000), blk(101 + 4 * i, t + 20, 0.1, 1000)
                 if with_map:
-                    b1["sewage_by_type"], b2["sewage_by_type"] = m
+                    b1["sewage_by_kind"], b2["sewage_by_kind"] = m
                 return [b1, b2]
             bl = []
             # 8 types plus a tiny unknown: unknown must displace the 6th type; f,g,h fold to other
@@ -719,8 +719,8 @@ def _run_self_test():
             m2 = {"a": 60, "b": 40}                                      # 100
             for i in range(4):
                 bl += mk(i, i != 1, (m1, m2))
-            bl[2]["sewage_by_type"] = {"a": 1}                           # day 20001: block 0 mapped,
-            bl[3].pop("sewage_by_type", None)                            # block 1 not -> partial
+            bl[2]["sewage_by_kind"] = {"a": 1}                           # day 20001: block 0 mapped,
+            bl[3].pop("sewage_by_kind", None)                            # block 1 not -> partial
             bl.append(blk(500, D0 + 4 * _DAY + 5, 0.0, 1000))            # newest, unmapped
             write_batch(d, 0, bl, lo=0, hi=999)
             out = build(d, [])
@@ -742,7 +742,7 @@ def _run_self_test():
                    _pct(5 / 2000), _pct((20 + 15 + 10) / 2000)])
             check("last24h without maps has no t", "t" in out["last24h"], False)
             # no maps at all
-            plain = [{k: v for k, v in b.items() if k != "sewage_by_type"} for b in bl]
+            plain = [{k: v for k, v in b.items() if k != "sewage_by_kind"} for b in bl]
             write_batch(d, 0, plain, lo=0, hi=999)
             o2 = build(d, [])
             check("no maps -> types []", o2["types"], [])
@@ -751,7 +751,7 @@ def _run_self_test():
             part = [dict(b) for b in plain]
             for b in part:
                 if b["time"] >= D0 + 3 * _DAY:
-                    b["sewage_by_type"] = {"x_type": 100} if b["height"] != 500 else {}
+                    b["sewage_by_kind"] = {"x_type": 100} if b["height"] != 500 else {}
             write_batch(d, 0, part, lo=0, hi=999)
             o3 = build(d, [])
             check("recent-only maps: one type", o3["types"], ["x_type"])
@@ -762,19 +762,19 @@ def _run_self_test():
             bad = [dict(b) for b in part]
             for b in bad:
                 if b["height"] == 101 + 4 * 3:
-                    b["sewage_by_type"] = {"BAD": 1}
+                    b["sewage_by_kind"] = {"BAD": 1}
             write_batch(d, 0, bad, lo=0, hi=999)
             o4 = build(d, [])
             check("invalid map -> day loses t", [("t" in r) for r in o4["days"]][3], False)
             check("invalid map -> block still counted", o4["days"][3]["n"], 2)
             ov = [dict(b) for b in part]
-            ov[-3]["sewage_by_type"] = {"x_type": 2000}                  # > block weight
+            ov[-3]["sewage_by_kind"] = {"x_type": 2000}                  # > block weight
             write_batch(d, 0, ov, lo=0, hi=999)
             check("map over block weight dropped", "t" in build(d, [])["days"][3], False)
             # a real type named "other" is folded, and unknown outside the top 6 still wins a slot
             fo = [dict(b) for b in plain]
             for b in fo:
-                b["sewage_by_type"] = {"other": 10, "unknown": 1, "p": 9, "q": 8, "r": 7, "s": 6, "t": 5, "u": 4}
+                b["sewage_by_kind"] = {"other": 10, "unknown": 1, "p": 9, "q": 8, "r": 7, "s": 6, "t": 5, "u": 4}
             write_batch(d, 0, fo, lo=0, hi=999)
             o5 = build(d, [])
             check("unknown kept below the cut, other folds", o5["types"],
@@ -787,16 +787,23 @@ def _run_self_test():
                 m = {c: 10 for c in "pqrstuv"}                           # steady: 7 types
                 if b["time"] // _DAY == 20002:
                     m["spike"] = 400
-                b["sewage_by_type"] = m
+                b["sewage_by_kind"] = m
             write_batch(d, 0, sp, lo=0, hi=999)
             o6 = build(d, [])
             check("spike type gets a band, ranked first", o6["types"][0], "spike")
             check("max 6 named + other", (len(o6["types"]), o6["types"][-1]), (7, "other"))
             check("spike share on its day", o6["days"][2]["t"][0], _pct(800 / 2000))
+            # the pre-rename key is not read
+            ol = [{k: v for k, v in b.items()} for b in plain]
+            for b in ol:
+                b["sewage_by_type"] = {"a": 10}
+            write_batch(d, 0, ol, lo=0, hi=999)
+            oo = build(d, [])
+            check("old sewage_by_type ignored", (oo["types"], "t" in oo["days"][0]), ([], False))
             # real cesspool ids use hyphens
             hy = [dict(b) for b in plain]
             for b in hy:
-                b["sewage_by_type"] = {"fake-multisig-padded": 30, "fake-multisig": 20, "unknown": 5}
+                b["sewage_by_kind"] = {"fake-multisig-padded": 30, "fake-multisig": 20, "unknown": 5}
             write_batch(d, 0, hy, lo=0, hi=999)
             o7 = build(d, [])
             check("hyphenated ids kept as bands", o7["types"], ["fake-multisig-padded", "fake-multisig", "unknown"])
