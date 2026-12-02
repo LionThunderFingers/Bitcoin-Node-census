@@ -2,13 +2,13 @@
  "activation_end_height": 1050000,
  "activation_end_time": 1819756800,
  "activation_height": 979919,
- "b2b": 3228,
- "b2b_poll_age_max": 5622970,
- "b2b_poll_age_median": 108289,
- "b2b_poll_age_p90": 3718027,
- "b2b_polled_recently": 1447,
- "b2b_reachable": 919,
- "dump_ts": 1796176676,
+ "b2b": 3229,
+ "b2b_poll_age_max": 5626572,
+ "b2b_poll_age_median": 104791,
+ "b2b_poll_age_p90": 3721629,
+ "b2b_polled_recently": 1443,
+ "b2b_reachable": 910,
+ "dump_ts": 1796180283,
  "enforcing_versions": [
   "/Satoshi:29.4.3/Knots:20260508/",
   "/Satoshi:29.4.3/Knots:20260508/Plumb:9/",
@@ -26,7 +26,6 @@
   "/Satoshi:29.5.1(anon)/Knots:20260508/",
   "/Satoshi:29.5.1(filteroor)/Knots:20260508/",
   "/Satoshi:29.5.1(hexalink.xyz)/Knots:20260508/",
-  "/Satoshi:29.5.1(mempool.guide)/Knots:20260508/",
   "/Satoshi:29.5.1(rabid1)/Knots:20260508/",
   "/Satoshi:29.5.1/Knots:20260508/",
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/",
@@ -37,23 +36,23 @@
   "/Satoshi:29.5.1/Knots:20260508rc1/"
  ],
  "heights": {
-  "behind": 1,
+  "behind": 0,
   "day": 0,
-  "near": 223,
-  "tip": 695
+  "near": 15,
+  "tip": 895
  },
  "heights_by_enforcement": {
   "enforcing": {
    "behind": 0,
    "day": 0,
-   "near": 188,
-   "tip": 575
+   "near": 12,
+   "tip": 745
   },
   "not_enforcing": {
-   "behind": 1,
+   "behind": 0,
    "day": 0,
-   "near": 35,
-   "tip": 120
+   "near": 3,
+   "tip": 150
   }
  },
  "heights_by_version": {
@@ -78,20 +77,20 @@
   "/Satoshi:29.4.1(BIP110-RDTS)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 0,
-   "tip": 1
+   "near": 1,
+   "tip": 0
   },
   "/Satoshi:29.4.1/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 3,
-   "tip": 15
+   "near": 0,
+   "tip": 18
   },
   "/Satoshi:29.4.1/Knots:20260508rc4/": {
    "behind": 0,
    "day": 0,
-   "near": 6,
-   "tip": 13
+   "near": 0,
+   "tip": 20
   },
   "/Satoshi:29.4.1/Knots:20260508rc5/": {
    "behind": 0,
@@ -108,38 +107,38 @@
   "/Satoshi:29.4.2(rachmaninoff.vivaldi.net)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 0
+   "near": 0,
+   "tip": 1
   },
   "/Satoshi:29.4.2/Knots:20260508/": {
-   "behind": 1,
+   "behind": 0,
    "day": 0,
-   "near": 24,
-   "tip": 80
+   "near": 2,
+   "tip": 99
   },
   "/Satoshi:29.4.2/Knots:20260508rc2/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 0
+   "near": 0,
+   "tip": 1
   },
   "/Satoshi:29.4.3/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 33,
-   "tip": 99
+   "near": 1,
+   "tip": 128
   },
   "/Satoshi:29.5.0/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 17,
-   "tip": 64
+   "near": 0,
+   "tip": 80
   },
   "/Satoshi:29.5.0/Knots:20260508/Plumb:10/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 0
+   "near": 0,
+   "tip": 1
   },
   "/Satoshi:29.5.1(BIP110 meow miao)/Knots:20260508/": {
    "behind": 0,
@@ -150,20 +149,20 @@
   "/Satoshi:29.5.1(BIP110)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 3,
-   "tip": 4
+   "near": 0,
+   "tip": 7
   },
   "/Satoshi:29.5.1(Bitcoin-is-money)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 1
+   "near": 0,
+   "tip": 2
   },
   "/Satoshi:29.5.1(KUDUHODL-KNOTS)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 0
+   "near": 0,
+   "tip": 1
   },
   "/Satoshi:29.5.1(Kilombino)/Knots:20260508/": {
    "behind": 0,
@@ -192,8 +191,8 @@
   "/Satoshi:29.5.1(XBT-NGU)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 0
+   "near": 0,
+   "tip": 1
   },
   "/Satoshi:29.5.1(anon)/Knots:20260508/": {
    "behind": 0,
@@ -213,12 +212,6 @@
    "near": 0,
    "tip": 1
   },
-  "/Satoshi:29.5.1(mempool.guide)/Knots:20260508/": {
-   "behind": 0,
-   "day": 0,
-   "near": 1,
-   "tip": 1
-  },
   "/Satoshi:29.5.1(rabid1)/Knots:20260508/": {
    "behind": 0,
    "day": 0,
@@ -228,20 +221,20 @@
   "/Satoshi:29.5.1/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 123,
-   "tip": 364
+   "near": 11,
+   "tip": 475
   },
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": {
    "behind": 0,
    "day": 0,
    "near": 0,
-   "tip": 2
+   "tip": 3
   },
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/PyBLOCK Crew/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 1
+   "near": 0,
+   "tip": 2
   },
   "/Satoshi:29.5.1/Knots:20260508/Plumb:15/": {
    "behind": 0,
@@ -252,14 +245,14 @@
   "/Satoshi:29.5.1/Knots:20260508/Plumb:16/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 1
+   "near": 0,
+   "tip": 2
   },
   "/Satoshi:29.5.1/Knots:20260508/Plumb:17/": {
    "behind": 0,
    "day": 0,
-   "near": 5,
-   "tip": 17
+   "near": 0,
+   "tip": 22
   },
   "/Satoshi:29.5.1/Knots:20260508rc1/": {
    "behind": 0,
@@ -268,12 +261,12 @@
    "tip": 6
   }
  },
- "max_height": 984431,
+ "max_height": 984436,
  "networks": {
-  "i2p": 267,
-  "ipv4": 163,
-  "ipv6": 30,
-  "tor": 459
+  "i2p": 269,
+  "ipv4": 160,
+  "ipv6": 27,
+  "tor": 454
  },
  "next_policy": null,
  "policy": {
@@ -281,26 +274,26 @@
   "name": "180-day rolling coinbase maturity",
   "short": "180-day maturity"
  },
- "reachable": 919,
- "storage_archival": 1014,
+ "reachable": 910,
+ "storage_archival": 1007,
  "storage_other": 0,
- "storage_pruned": 433,
- "total": 200036,
- "ts": 1796177001,
+ "storage_pruned": 436,
+ "total": 200536,
+ "ts": 1796180603,
  "versions": {
   "/GrayersDad:11.16.2026=BLAKE2b/": 3,
   "/OracleKnots:29.5.1(Forever Money)/OracleKnots:20260508.plumb17/": 2,
   "/OracleKnots:29.5.1/OracleKnots:20260508/": 1,
   "/Satoshi:29.4.1/Knots:20260508/": 19,
-  "/Satoshi:29.4.1/Knots:20260508rc4/": 19,
+  "/Satoshi:29.4.1/Knots:20260508rc4/": 20,
   "/Satoshi:29.4.1/Knots:20260508rc5/": 4,
-  "/Satoshi:29.4.2/Knots:20260508/": 107,
+  "/Satoshi:29.4.2/Knots:20260508/": 103,
   "/Satoshi:29.4.2/Knots:20260508rc2/": 1,
-  "/Satoshi:29.4.3/Knots:20260508/": 132,
-  "/Satoshi:29.5.0/Knots:20260508/": 81,
+  "/Satoshi:29.4.3/Knots:20260508/": 129,
+  "/Satoshi:29.5.0/Knots:20260508/": 80,
   "/Satoshi:29.5.0/Knots:20260508/Plumb:10/": 1,
-  "/Satoshi:29.5.1/Knots:20260508/": 513,
-  "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": 2,
+  "/Satoshi:29.5.1/Knots:20260508/": 510,
+  "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": 3,
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/PyBLOCK Crew/": 2,
   "/Satoshi:29.5.1/Knots:20260508/Plumb:15/": 2,
   "/Satoshi:29.5.1/Knots:20260508/Plumb:16/": 2,
@@ -331,10 +324,10 @@
   "/Satoshi:29.4.1/Knots:20260508/": {
    "archival": 23,
    "other": 0,
-   "pruned": 13
+   "pruned": 12
   },
   "/Satoshi:29.4.1/Knots:20260508rc4/": {
-   "archival": 19,
+   "archival": 20,
    "other": 0,
    "pruned": 1
   },
@@ -344,7 +337,7 @@
    "pruned": 0
   },
   "/Satoshi:29.4.2/Knots:20260508/": {
-   "archival": 114,
+   "archival": 111,
    "other": 0,
    "pruned": 53
   },
@@ -354,9 +347,9 @@
    "pruned": 0
   },
   "/Satoshi:29.4.3/Knots:20260508/": {
-   "archival": 147,
+   "archival": 143,
    "other": 0,
-   "pruned": 75
+   "pruned": 74
   },
   "/Satoshi:29.4.3/Knots:20260508/Plumb:9/": {
    "archival": 0,
@@ -364,9 +357,9 @@
    "pruned": 2
   },
   "/Satoshi:29.5.0/Knots:20260508/": {
-   "archival": 90,
+   "archival": 91,
    "other": 0,
-   "pruned": 41
+   "pruned": 43
   },
   "/Satoshi:29.5.0/Knots:20260508/Plumb:10/": {
    "archival": 1,
@@ -374,12 +367,12 @@
    "pruned": 0
   },
   "/Satoshi:29.5.1/Knots:20260508/": {
-   "archival": 566,
+   "archival": 563,
    "other": 0,
-   "pruned": 237
+   "pruned": 240
   },
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": {
-   "archival": 2,
+   "archival": 3,
    "other": 0,
    "pruned": 0
   },
