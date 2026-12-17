@@ -3,12 +3,12 @@
  "activation_end_time": 1819756800,
  "activation_height": 979919,
  "b2b": 3592,
- "b2b_poll_age_max": 6984822,
- "b2b_poll_age_median": 520149,
- "b2b_poll_age_p90": 4900555,
- "b2b_polled_recently": 1480,
- "b2b_reachable": 966,
- "dump_ts": 1797538400,
+ "b2b_poll_age_max": 6988425,
+ "b2b_poll_age_median": 523752,
+ "b2b_poll_age_p90": 4904158,
+ "b2b_polled_recently": 1482,
+ "b2b_reachable": 965,
+ "dump_ts": 1797542012,
  "enforcing_versions": [
   "/Satoshi:29.4.3/Knots:20260508/",
   "/Satoshi:29.4.3/Knots:20260508/Plumb:9/",
@@ -40,21 +40,21 @@
  "heights": {
   "behind": 0,
   "day": 0,
-  "near": 3,
-  "tip": 963
+  "near": 10,
+  "tip": 955
  },
  "heights_by_enforcement": {
   "enforcing": {
    "behind": 0,
    "day": 0,
-   "near": 0,
-   "tip": 840
+   "near": 7,
+   "tip": 834
   },
   "not_enforcing": {
    "behind": 0,
    "day": 0,
    "near": 3,
-   "tip": 123
+   "tip": 121
   }
  },
  "heights_by_version": {
@@ -86,13 +86,13 @@
    "behind": 0,
    "day": 0,
    "near": 0,
-   "tip": 13
+   "tip": 14
   },
   "/Satoshi:29.4.1/Knots:20260508rc4/": {
    "behind": 0,
    "day": 0,
-   "near": 2,
-   "tip": 16
+   "near": 1,
+   "tip": 14
   },
   "/Satoshi:29.4.1/Knots:20260508rc5/": {
    "behind": 0,
@@ -115,8 +115,8 @@
   "/Satoshi:29.4.2/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 1,
-   "tip": 78
+   "near": 2,
+   "tip": 77
   },
   "/Satoshi:29.4.2/Knots:20260508rc2/": {
    "behind": 0,
@@ -128,7 +128,7 @@
    "behind": 0,
    "day": 0,
    "near": 0,
-   "tip": 90
+   "tip": 91
   },
   "/Satoshi:29.5.0/Knots:20260508/": {
    "behind": 0,
@@ -235,8 +235,8 @@
   "/Satoshi:29.5.1/Knots:20260508/": {
    "behind": 0,
    "day": 0,
-   "near": 0,
-   "tip": 640
+   "near": 7,
+   "tip": 633
   },
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": {
    "behind": 0,
@@ -275,12 +275,12 @@
    "tip": 1
   }
  },
- "max_height": 986546,
+ "max_height": 986549,
  "networks": {
   "i2p": 291,
-  "ipv4": 157,
+  "ipv4": 159,
   "ipv6": 28,
-  "tor": 490
+  "tor": 487
  },
  "next_policy": null,
  "policy": {
@@ -288,22 +288,22 @@
   "name": "180-day rolling coinbase maturity",
   "short": "180-day maturity"
  },
- "reachable": 966,
- "storage_archival": 1062,
+ "reachable": 965,
+ "storage_archival": 1063,
  "storage_other": 0,
- "storage_pruned": 418,
- "total": 200294,
- "ts": 1797538853,
+ "storage_pruned": 419,
+ "total": 200854,
+ "ts": 1797542456,
  "versions": {
   "/GrayersDad:11.16.2026=BLAKE2b/": 3,
   "/OracleKnots:29.5.1(Forever Money)/OracleKnots:20260508.plumb18/": 2,
   "/OracleKnots:29.5.1/OracleKnots:20260508/": 1,
-  "/Satoshi:29.4.1/Knots:20260508/": 14,
-  "/Satoshi:29.4.1/Knots:20260508rc4/": 18,
+  "/Satoshi:29.4.1/Knots:20260508/": 15,
+  "/Satoshi:29.4.1/Knots:20260508rc4/": 15,
   "/Satoshi:29.4.1/Knots:20260508rc5/": 4,
   "/Satoshi:29.4.2/Knots:20260508/": 82,
   "/Satoshi:29.4.2/Knots:20260508rc2/": 1,
-  "/Satoshi:29.4.3/Knots:20260508/": 90,
+  "/Satoshi:29.4.3/Knots:20260508/": 91,
   "/Satoshi:29.5.0/Knots:20260508/": 44,
   "/Satoshi:29.5.0/Knots:20260508/Plumb:10/": 1,
   "/Satoshi:29.5.1/Knots:20260508/": 669,
@@ -341,7 +341,7 @@
    "pruned": 11
   },
   "/Satoshi:29.4.1/Knots:20260508rc4/": {
-   "archival": 19,
+   "archival": 16,
    "other": 0,
    "pruned": 3
   },
@@ -361,9 +361,9 @@
    "pruned": 0
   },
   "/Satoshi:29.4.3/Knots:20260508/": {
-   "archival": 104,
+   "archival": 105,
    "other": 0,
-   "pruned": 43
+   "pruned": 40
   },
   "/Satoshi:29.4.3/Knots:20260508/Plumb:9/": {
    "archival": 0,
@@ -371,9 +371,9 @@
    "pruned": 2
   },
   "/Satoshi:29.5.0/Knots:20260508/": {
-   "archival": 48,
+   "archival": 51,
    "other": 0,
-   "pruned": 17
+   "pruned": 19
   },
   "/Satoshi:29.5.0/Knots:20260508/Plumb:10/": {
    "archival": 1,
@@ -388,7 +388,7 @@
   "/Satoshi:29.5.1/Knots:20260508/": {
    "archival": 732,
    "other": 0,
-   "pruned": 289
+   "pruned": 291
   },
   "/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.pyblock.xyz:8443)/Plumb:16/PyBLOCK Crew/": {
    "archival": 2,
