@@ -76,6 +76,44 @@ let DATA = null;
 let RELEASE_ROWS = null;         // releases.json rows: first/last seen and peak per release
 let POLICY_LIST = null;          // policies.json, verbatim
 
+// ---- which official-LOOKING user agents are really official Knots builds ----
+// Anyone can type /Satoshi:29.5.2/Knots:20260508/. Knots has never released 29.5.2, and one
+// node advertising it was enough to put a "29.5.2" release in the table, a slice in the pie
+// and a marker on the chart. The shape of a user agent is necessary but not sufficient: the
+// version and the knots date must also match a real tag in github.com/bitcoinknots/bitcoin.
+// knots-releases.json is that list, published by the seed from the same data the generators
+// classify against, so the page and the published files can never disagree.
+//
+// KNOTS_TAGS stays null when the file does not load, and isVerifiedKnots() then accepts any
+// official-shaped build -- exactly how this page behaved before the file existed. A failed
+// fetch must not silently reclassify the whole network.
+let KNOTS_TAGS = null;           // Set of normalised release keys, or null
+// The same shape policy_model._OFFICIAL_KNOTS_UA matches: leading segment only, an optional
+// -uacomment, and anything after the Knots segment ignored.
+const KNOTS_UA = /^\/Satoshi:(\d+)\.(\d+)(?:\.(\d+))?(?:\([A-Za-z0-9 .,;_?@-]*\))?\/Knots:(\d{8})(?:rc(\d+))?\//;
+// ...and the same strict tag shape: v29.5.1.knots20260508[rcN], or two components as in
+// v29.5.knots20260508, which a node reports as 29.5.0.
+const KNOTS_TAG = /^v(\d{1,3})\.(\d{1,3})(?:\.(\d{1,3}))?\.knots(\d{8})(?:rc(\d{1,2}))?$/;
+// One string key per (major, minor, patch, knots date, rc), patch defaulting to 0 so the
+// two-component tag and the three-component user agent meet.
+const knotsKey = (maj, min, pat, date, rc) =>
+  Number(maj) + "." + Number(min) + "." + Number(pat || 0) + "." + date + "." +
+  (rc === undefined || rc === null ? "" : Number(rc));
+const knotsMatchKey = (s, re) => {
+  const m = typeof s === "string" ? re.exec(s) : null;
+  return m ? knotsKey(m[1], m[2], m[3], m[4], m[5]) : null;
+};
+const knotsUaKey = ua => knotsMatchKey(ua, KNOTS_UA);
+const knotsTagKey = name => knotsMatchKey(name, KNOTS_TAG);
+// Is this string in the official release shape at all (whatever version it claims)?
+const isOfficialShape = ua => knotsUaKey(ua) !== null;
+function isVerifiedKnots(ua) {
+  const k = knotsUaKey(ua);
+  if (k === null) return false;      // renamed forks and anything malformed
+  if (!KNOTS_TAGS) return true;      // no list loaded: behave as this page used to
+  return KNOTS_TAGS.has(k);
+}
+
 // One banner element, one styling, two headlines: a failure to load anything, and data
 // that loaded but is too old to read as current. head and msg both carry a thrown
 // Error's message or a data value, and a JSON parse failure quotes the response body
@@ -264,9 +302,14 @@ function readiness(basis, list) {
 // Release-name tags. OracleKnots is checked FIRST: its user agent contains "Knots", so the
 // not-Knots test would miss it, and it is a third-party build whose source cannot be
 // verified from a user-agent string -- listed as unverified, never as failing to enforce.
+// An official-SHAPED user agent for a version Knots never published is named as such: not a
+// release, not a release candidate, and never counted as enforcing. Checked after the two
+// fork tests so a renamed fork keeps its own, more specific label.
 function releaseTag(ua) {
   if (/oracle/i.test(ua)) return "unverified third-party build";
   if (!/Knots/i.test(ua)) return "not Knots, but claims the BLAKE2b bit";
+  if (isOfficialShape(ua) && !isVerifiedKnots(ua))
+    return "unrecognised version, not a published Knots release";
   if (/rc\d/i.test(ua)) return "release candidate";
   return "";
 }
@@ -424,17 +467,41 @@ function renderContextTiles(d) {
     "The crawler bootstraps from BLAKE2b seeds, so that is not an unbiased sample of the " +
     "whole Bitcoin network. It overstates the BLAKE2b share of it.";
 
-  const fresh = pctOf(d.b2b_polled_recently, d.b2b);
+  // Freshness. This tile used to print b2b_polled_recently / b2b as "41% of BLAKE2b nodes
+  // were polled recently", which read as a polling rate and was not one: b2b is every fork
+  // ADDRESS the seeder has ever completed a handshake with, including long-dead ones, and
+  // the seeder re-checks every one of them every 15 minutes. The missing share was addresses
+  // that no longer answer, not addresses left unpolled. So the count is the figure now, with
+  // the next band as context and no percentage of a denominator that means something else.
+  const recent = numOr(d.b2b_polled_recently, null);
+  const a1 = numOr(d.b2b_answered_1d, null);
+  const a7 = numOr(d.b2b_answered_7d, null);
+  const a30 = numOr(d.b2b_answered_30d, null);
   const med = numOr(d.b2b_poll_age_median, null);
   const p90 = numOr(d.b2b_poll_age_p90, null);
-  $("figFresh").textContent = pctStr(fresh);
+  $("figFresh").textContent = fmtOr(recent);
+  $("figFreshK").textContent = "BLAKE2b addresses answered recently";
+  // A sample written before the bands existed shows the count alone rather than the old
+  // percentage: a figure with no honest denominator is better left out than restated.
+  const more = (recent !== null && a1 !== null) ? Math.max(0, a1 - recent) : null;
+  $("figFreshSub").textContent = "within 83 minutes" +
+    (more === null ? "" : " · +" + fmt(more) + " more within 24 hours");
+  const bands = (a1 === null || a7 === null || a30 === null) ? ""
+    : " Over longer windows: " + fmt(a1) + " answered within a day, " + fmt(a7) +
+      " within a week and " + fmt(a30) + " within 30 days.";
   $("figFreshNote").textContent =
     "“Recently” means within " + fmt(POLL_FRESH_SECONDS) + " seconds (83 minutes). That " +
     "window dates from the previous seeder and is kept so the series stays comparable; " +
     "the current seeder rates a node good only if it answered within the last hour. Median age " +
     (med === null ? DASH : fmt(Math.round(Math.abs(med) < 0.5 ? 0 : med)) + "s") +
     ", 90th percentile " +
-    (p90 === null ? DASH : fmt(Math.round(Math.abs(p90) < 0.5 ? 0 : p90)) + "s") + ".";
+    (p90 === null ? DASH : fmt(Math.round(Math.abs(p90) < 0.5 ? 0 : p90)) + "s") + "." +
+    bands +
+    " This counts addresses, not machines: a node reachable on clearnet, Tor and I2P at once " +
+    "is counted once per address. It is deliberately not shown as a share of the " +
+    "“ever seen” figure above — the seeder re-checks every address it knows every 15 " +
+    "minutes, so the difference is addresses that no longer answer (dead IPs, a changed ISP " +
+    "address, a rotated I2P destination), not addresses it failed to poll.";
 }
 
 // ---- Activation section: generic over whatever policies.json / the publisher say ----
@@ -761,8 +828,13 @@ function vpClassify(ua) {
     const m = /plumb:?(\d+)/i.exec(ua);
     return { key: "plumb", sub: m ? "Plumb " + Number(m[1]) : "Plumb (no version number)" };
   }
+  // A user agent that is not a verified Knots release goes in "Other" with the renamed
+  // forks: never a Knots slice, and never under "Release candidates" either, which would
+  // present a made-up rc as an official pre-release. This subsumes the old
+  // oracle/not-Knots test (both fail the shape check) and also catches a modified Knots
+  // segment, e.g. a git build /Knots:20260508-abc1234/, which used to be drawn as a release.
+  if (!isVerifiedKnots(ua)) return { key: "other", sub: ua };
   if (/rc\d/i.test(ua)) return { key: "rc", sub: ua };
-  if (/oracle/i.test(ua) || !/Knots/i.test(ua)) return { key: "other", sub: ua };
   const m = VP_SAT.exec(ua);
   if (!m) return { key: "other", sub: ua };   // says Knots but carries no Satoshi base version
   const ver = [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
@@ -1017,7 +1089,9 @@ function policyReleaseTs(id) {
     const ts = numOr(r && r.first_ts, null);
     if (ts === null || ts <= 0 || typeof r.ua !== "string") continue;
     const m = OFFICIAL_UA.exec(r.ua);
-    if (!m || m[2] || !verAtLeast(verParts(m[1]), min)) continue;
+    // ...and a real release, not merely a release-shaped string: a fork claiming a version
+    // above the minimum would otherwise date the marker to the day that fork appeared.
+    if (!m || m[2] || !verAtLeast(verParts(m[1]), min) || !isVerifiedKnots(r.ua)) continue;
     if (best === null || ts < best) best = ts;
   }
   return best;
@@ -1787,6 +1861,25 @@ fetch("releases.json?t=" + Date.now())
     if (POLICY_SERIES) drawPolicyChart();   // the chart may have drawn before this arrived
   })
   .catch(() => { RELEASE_ROWS = null; });
+
+// knots-releases.json: the real Knots release tags the publisher classified against, so this
+// page reaches the same verdict about a user agent instead of trusting its shape. Independent
+// of every other fetch. On any failure -- missing file, HTTP error, wrong shape, no usable
+// tag in it -- KNOTS_TAGS stays null and every official-shaped build counts as official,
+// which is how this page behaved before the file existed.
+fetch("knots-releases.json?t=" + Date.now())
+  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+  .then(j => {
+    const names = obj(j) && Array.isArray(j.tags) ? j.tags : null;
+    if (!names) return;
+    const keys = new Set();
+    for (const n of names) { const k = knotsTagKey(n); if (k !== null) keys.add(k); }
+    if (!keys.size) return;                 // a list with no usable tag is no list at all
+    KNOTS_TAGS = keys;
+    if (DATA) { renderSoftware(); renderVersionPie(); }
+    if (POLICY_SERIES) drawPolicyChart();   // the release markers are scored against it
+  })
+  .catch(() => { KNOTS_TAGS = null; });
 
 // policies.json: the policy chart's id->label names, and the fallback source of policy NAMES
 // for the activation section when the published sample predates data.policy/next_policy. It
