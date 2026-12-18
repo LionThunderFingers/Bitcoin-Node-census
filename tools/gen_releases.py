@@ -6,8 +6,9 @@ One row per canonical release ever seen:
    nodes_peak, nodes_peak_ts, nodes_peak_pct, nodes_peak_basis,
    nodes_now, nodes_now_pct, nodes_now_basis, knots_release}
 
-A user agent in the official Knots release SHAPE that matches no real tag in
-github.com/bitcoinknots/bitcoin gets NO ROW AT ALL: one node advertising
+A user agent in the official Knots release SHAPE that matches no real tag in either Knots
+repository (github.com/bitcoinknots/bitcoin or github.com/knots-dev/bitcoin, where the
+29.4.3 candidates were cut) gets NO ROW AT ALL: one node advertising
 /Satoshi:29.5.2/Knots:20260508/, a version Knots has never released, otherwise minted a
 release row here, which gen_spam_share.py then turned into a release marker, a version
 band and a spam era. Deleting the row by hand did nothing, because this file is rebuilt

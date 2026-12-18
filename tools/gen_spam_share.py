@@ -12,8 +12,9 @@ browser. Two separate measurements on one UTC-day axis, never merged:
 Eras start on the UTC day a FINAL official Knots release was first seen by the census (from
 releases.json; release candidates and builds already running when the census began are
 excluded); each era gets its weighted average and per-block mean. "Official" means the
-version and knots date match a real tag in github.com/bitcoinknots/bitcoin, not merely that
-the user agent is in the release shape: one node claiming an unreleased version used to be
+version and knots date match a real tag in one of the two Knots repositories
+(github.com/bitcoinknots/bitcoin or github.com/knots-dev/bitcoin, which carries the 29.4.3
+candidates), not merely that the user agent is in the release shape: one node claiming an unreleased version used to be
 enough to create a release marker, a version band and an era boundary out of nothing.
 The partial UTC day of the newest block is never a daily point; `last24h` is its own figure.
 Every time reference is the newest block's time, never the wall clock, so the same inputs
@@ -374,8 +375,9 @@ def release_markers(releases, first_ts, tags=None):
     sighting per version. A build first seen within an hour of the first census sample was
     already running when the census began, so it is not a release event and is skipped.
 
-    The shape is not enough: the version and knots date must also match a real tag in
-    github.com/bitcoinknots/bitcoin. A single node advertising /Satoshi:29.5.2/Knots:20260508/
+    The shape is not enough: the version and knots date must also match a real tag in one of
+    the two Knots repositories (bitcoinknots/bitcoin or knots-dev/bitcoin, where some release
+    candidates are cut). A single node advertising /Satoshi:29.5.2/Knots:20260508/
     otherwise created a "29.5.2" marker, a "29.5.2" version band and a whole spam era dated
     from the day that one node appeared. gen_releases.py already drops such rows, so this is
     belt and braces -- it also protects a releases.json written by an older publisher.

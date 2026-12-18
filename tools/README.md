@@ -26,16 +26,26 @@ clone of this repo, so a push here cannot change what runs on the host.
   `grader_version` changes and every 24 h, at 2.5 s spacing, all downloads finish before any file is written. On any failure it
   exits 1 and leaves the cache untouched, and `seed-publish` just keeps the previous output.
   `cesspool-fetch --self-test` runs its checks (no network).
-- `knots-tags-fetch` (separate, unprivileged) downloads the RELEASE TAG NAMES of
-  github.com/bitcoinknots/bitcoin into `/var/lib/census-knots-tags/tags.json`
-  (`$KNOTS_TAGS_CACHE`). It runs as system user `census-tags`, which cannot read the deploy
-  key, `/etc/default/seed-publish`, the site clone or the cesspool cache. Only names matching
+- `knots-tags-fetch` (separate, unprivileged) downloads the RELEASE TAG NAMES of BOTH Knots
+  repositories -- github.com/bitcoinknots/bitcoin and github.com/knots-dev/bitcoin -- and
+  writes their UNION to `/var/lib/census-knots-tags/tags.json` (`$KNOTS_TAGS_CACHE`). Both are
+  needed: the release engineer cut the 29.4.3 release candidates in `knots-dev/bitcoin` and
+  they exist nowhere else (`bitcoinknots/bitcoin` has the 29.4.3 final and no rc tag for it),
+  so a bitcoinknots-only list would have classed 29.4.3rc1..rc5 -- real builds, up to 44 nodes
+  at once -- as unrecognised versions. A tag in either repository counts. The cache keeps a
+  per-repository `sources` map for auditing; `tags` is the union and is the only field
+  anything reads. It runs as system user `census-tags`, which cannot read the deploy key,
+  `/etc/default/seed-publish`, the site clone or the cesspool cache. Only names matching
   `^v<1-3>.<1-3>[.<1-3>].knots<8 digits>[rc<1-2>]$` are kept; no other text from the API
-  reaches the cache. Unauthenticated, 3 requests an hour, paginated by `Link: rel=next`
-  (GitHub answers with the numeric-id path form, which the URL guard allows). On any failure
-  it exits 1 and leaves the cache untouched, including the case where the fetched list is
-  MISSING a tag the cache already holds -- the list must never shrink, because un-verifying
-  a release that was real yesterday does the same damage as inventing one.
+  reaches the cache, and that strictness also drops knots-dev's `.lts` tags, which no node
+  ever reports in a user agent. Unauthenticated, 4 requests an hour, paginated by
+  `Link: rel=next` (GitHub answers with the numeric-id path form, which the URL guard allows;
+  a page walk may not cross from one repository to the other). It is all-or-nothing: if
+  EITHER repository fails, or yields no valid tag, it exits 1 and leaves the cache untouched.
+  Same for the case where the fetched union is MISSING a tag the cache already holds -- the
+  list must never shrink, because un-verifying a release that was real yesterday does the same
+  damage as inventing one. The error names every vanished tag, so a pulled tag is diagnosable
+  from `journalctl` alone. A tag MOVING between the two repositories is not a shrink.
   `knots-tags-fetch --self-test` runs its checks (no network).
   `knots-tags.default.json` is the committed fallback with the same shape. `policy_model`
   UNIONS the cache with it, so a host whose fetcher has never run still recognises every
@@ -114,6 +124,8 @@ useradd --system --no-create-home --shell /usr/sbin/nologin census-tags
 install -m 0755 tools/knots-tags-fetch.py /usr/local/bin/knots-tags-fetch
 cp tools/systemd/knots-tags-fetch.{service,timer} /etc/systemd/system/
 systemctl daemon-reload && systemctl start knots-tags-fetch   # once, then check `journalctl -u knots-tags-fetch` and /var/lib/census-knots-tags/tags.json
+# the cache must list BOTH repositories under "sources"; a missing one means that fetch failed
+jq -r '.sources | to_entries[] | "\(.key) \(.value | length)"' /var/lib/census-knots-tags/tags.json
 systemctl enable --now knots-tags-fetch.timer
 ```
 

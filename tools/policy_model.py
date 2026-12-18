@@ -41,7 +41,12 @@ def parse_min_version(text):
 # "enforcing" verdict out of thin air, and every regeneration recreated it.
 #
 # So the shape is necessary but not sufficient: an official-looking user agent counts as
-# an official build ONLY when it matches a real tag in github.com/bitcoinknots/bitcoin.
+# an official build ONLY when it matches a real tag in one of the TWO repositories Knots
+# cuts releases in -- github.com/bitcoinknots/bitcoin or github.com/knots-dev/bitcoin.
+# The second one is not optional: the 29.4.3 release candidates were cut there and exist
+# nowhere else, so a bitcoinknots-only list would have treated 29.4.3rc1..rc5 (real builds,
+# up to 44 nodes at once) as unrecognised versions -- the same damage as inventing a
+# release, in the other direction. A tag in either repository counts.
 # Both sides are normalised to (major, minor, patch, knots_date, rc_number_or_None) with
 # patch defaulting to 0, because the node reports 29.5.0 for the two-component tag
 # v29.5.knots20260508. The knots DATE is part of the key: /Satoshi:29.5.1/Knots:20990101/
@@ -654,6 +659,17 @@ def _run_self_test():
           is_verified_knots("/Satoshi:29.5.2/Knots:20260508/"), False)
     check("THE BUG: 29.5.2 is not enforcing against the shipped list",
           classify_enforcing("/Satoshi:29.5.2/Knots:20260508/", _version_tuple("29.4.2")), False)
+    # The other direction: the 29.4.3 candidates were cut in knots-dev/bitcoin and exist in no
+    # other repository. A bitcoinknots-only list would un-verify real builds that ran on up to
+    # 44 nodes, which is the same damage as inventing a release.
+    for _rc in range(1, 6):
+        check("29.4.3rc%d (cut in knots-dev) verified against the shipped list" % _rc,
+              is_verified_knots("/Satoshi:29.4.3/Knots:20260508rc%d/" % _rc), True)
+    check("29.4.3rc6, which was never cut, is not verified",
+          is_verified_knots("/Satoshi:29.4.3/Knots:20260508rc6/"), False)
+    check("the shipped list records both repositories",
+          sorted(json.load(open(DEFAULT_TAGS_FILE)).get("sources") or {}),
+          ["bitcoinknots/bitcoin", "knots-dev/bitcoin"])
 
     # validation failures
     expect_raises("empty list", lambda: parse_policies("[]"))
