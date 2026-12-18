@@ -410,28 +410,217 @@ PY
     sf_case "no published ts, so no check"       expect-pass  "$SF_TS" "$SF_GOOD"
     sf_case "first run with a ts"                expect-pass  "$SF_TS" MISSING
     [ "$sf_fail" -eq 0 ] || rc=1
+
+    # ---- the two inline generators, end to end, through --no-git ----
+    # data.json and history.json are built by heredocs in the main flow rather than by an
+    # importable module, so the only honest way to test them is to RUN the script: this
+    # re-invokes $0 with --no-git against a fixture census.jsonl and a fixture policies.json
+    # in a temp directory. No repository, no deploy key, no network, no push.
+    #
+    # Three census lines on purpose, one per generation of the format:
+    #   L1  an ancient sample: no b2b_polled_recently, no networks, no storage split;
+    #   L2  networks and the storage split, but no networks_recent;
+    #   L3  everything, including the recently-polled views.
+    # That is exactly the series shape the live census.jsonl has, and the basis fields the
+    # page marks its charts from only mean anything if all three cases are covered.
+    echo "--- data.json and history.json generators (--no-git) ---"
+    gw="$st_tmp/work"
+    mkdir -p "$gw"
+    cat > "$gw/policies.json" <<'POLJSON'
+[{"id":"m45","name":"Long coinbase maturity","short":"45-day maturity",
+  "activation":973440,"end":979919,"enforcing_min_version":"29.4.2"},
+ {"id":"m180","name":"180-day rolling coinbase maturity","short":"180-day maturity",
+  "activation":979919,"end":1050000,"enforcing_min_version":"29.4.3"}]
+POLJSON
+    # A = 29.5.1, enforcing the 180-day rule; B = 29.4.2, enforcing only the 45-day one. Both
+    # are real tags, so neither is dropped by the release check.
+    python3 - "$st_tmp/census.jsonl" <<'PY'
+import json, sys
+A = "/Satoshi:29.5.1/Knots:20260508/"
+B = "/Satoshi:29.4.2/Knots:20260508/"
+L1 = {"ts": 1000000000, "dump_ts": 1000000000, "total": 100, "reachable": 50,
+      "b2b": 60, "b2b_reachable": 40, "max_height": 986000,
+      "h_tip": 40, "h_near": 0, "h_day": 0, "h_behind": 0,
+      "versions": {A: 40},
+      "heights_by_version": {A: {"tip": 40, "near": 0, "day": 0, "behind": 0}}}
+L2 = {"ts": 1000003600, "dump_ts": 1000003600, "total": 120, "reachable": 60,
+      "b2b": 70, "b2b_reachable": 50, "max_height": 986100,
+      "storage_archival": 50, "storage_pruned": 20, "storage_other": 0,
+      "b2b_poll_age_median": 100, "b2b_poll_age_p90": 200, "b2b_poll_age_max": 300,
+      "b2b_polled_recently": 70,
+      "h_tip": 50, "h_near": 0, "h_day": 0, "h_behind": 0,
+      "versions": {A: 30, B: 20},
+      "networks": {"ipv4": 30, "ipv6": 5, "tor": 10, "i2p": 5},
+      "heights_by_version": {A: {"tip": 30, "near": 0, "day": 0, "behind": 0},
+                             B: {"tip": 20, "near": 0, "day": 0, "behind": 0}},
+      "versions_storage": {A: {"archival": 30, "pruned": 12, "other": 0},
+                           B: {"archival": 20, "pruned": 8, "other": 0}},
+      "b2b_answered_1d": 75, "b2b_answered_7d": 80, "b2b_answered_30d": 85}
+L3 = {"ts": 1000007200, "dump_ts": 1000007200, "total": 200, "reachable": 80,
+      "b2b": 90, "b2b_reachable": 60, "max_height": 986200,
+      "storage_archival": 60, "storage_pruned": 40, "storage_other": 0,
+      "b2b_poll_age_median": 100, "b2b_poll_age_p90": 200, "b2b_poll_age_max": 300,
+      "b2b_polled_recently": 100,
+      "h_tip": 55, "h_near": 5, "h_day": 0, "h_behind": 0,
+      "versions": {A: 35, B: 25},
+      "networks": {"ipv4": 35, "ipv6": 5, "tor": 15, "i2p": 5},
+      "heights_by_version": {A: {"tip": 35, "near": 0, "day": 0, "behind": 0},
+                             B: {"tip": 20, "near": 5, "day": 0, "behind": 0}},
+      "versions_storage": {A: {"archival": 35, "pruned": 25, "other": 0},
+                           B: {"archival": 25, "pruned": 15, "other": 0}},
+      "b2b_answered_1d": 110, "b2b_answered_7d": 120, "b2b_answered_30d": 130,
+      "answered_recent_all": 400, "answered_30d_all": 600,
+      "networks_recent": {"ipv4": 50, "ipv6": 10, "tor": 30, "i2p": 10},
+      "heights_recent": {"tip": 80, "near": 15, "day": 4, "behind": 1},
+      "uptime30d_recent": {"p99": 40, "p90": 30, "p50": 20, "low": 10},
+      "heights_by_version_recent": {
+          A: {"tip": 50, "near": 8, "day": 2, "behind": 0},
+          B: {"tip": 30, "near": 7, "day": 2, "behind": 1}}}
+with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as f:
+    for rec in (L1, L2, L3):
+        f.write(json.dumps(rec) + "\n")
+PY
+    if CENSUS="$st_tmp/census.jsonl" WORK="$gw" POLICIES="$gw/policies.json" \
+       CESSPOOL_CACHE="$st_tmp/nocache" "$0" --no-git >/dev/null 2>&1; then
+        python3 -I - "$gw/data.json" "$gw/history.json" <<'PY' || rc=1
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+with open(sys.argv[2], encoding="utf-8") as f:
+    h = json.load(f)
+A = "/Satoshi:29.5.1/Knots:20260508/"
+B = "/Satoshi:29.4.2/Knots:20260508/"
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-48s got %r want %r" % ("ok  " if ok else "FAIL", label, got, want))
+
+
+# --- data.json: the newest line, which is L3 ------------------------------------------
+check("data.json is the newest sample", d["ts"], 1000007200)
+check("the 180-day rule is the one in force", d["policy"]["id"], "m180")
+check("29.5.1 is enforcing it", A in d["enforcing_versions"], True)
+check("29.4.2 is not", B in d["enforcing_versions"], False)
+# The recently-polled split: same derivation, same classifier, new population. Every bucket
+# must add up to heights_recent, and the whole thing to b2b_polled_recently.
+hbe = d["heights_by_enforcement_recent"]
+hr = d["heights_recent"]
+for bucket in ("tip", "near", "day", "behind"):
+    check("heights_by_enforcement_recent.%s sums to heights_recent" % bucket,
+          hbe["enforcing"][bucket] + hbe["not_enforcing"][bucket], hr[bucket])
+check("the recent split sums to b2b_polled_recently",
+      sum(hbe["enforcing"].values()) + sum(hbe["not_enforcing"].values()),
+      d["b2b_polled_recently"])
+check("29.5.1's buckets are the enforcing side", hbe["enforcing"],
+      {"tip": 50, "near": 8, "day": 2, "behind": 0})
+check("29.4.2's buckets are the other side", hbe["not_enforcing"],
+      {"tip": 30, "near": 7, "day": 2, "behind": 1})
+# The rated-good split is untouched: same field, same population, same numbers as before.
+check("heights_by_enforcement is still the good-set split",
+      d["heights_by_enforcement"]["enforcing"],
+      {"tip": 35, "near": 0, "day": 0, "behind": 0})
+check("the two splits are different measurements",
+      d["heights_by_enforcement"] != d["heights_by_enforcement_recent"], True)
+# Every additive census field reaches the page untouched.
+for field in ("networks_recent", "uptime30d_recent", "heights_recent",
+              "heights_by_version_recent", "answered_recent_all", "answered_30d_all"):
+    check("data.json carries %s" % field, field in d, True)
+check("sum(uptime30d_recent) == b2b_polled_recently",
+      sum(d["uptime30d_recent"].values()), d["b2b_polled_recently"])
+check("sum(networks_recent) == b2b_polled_recently",
+      sum(d["networks_recent"].values()), d["b2b_polled_recently"])
+
+# --- history.json: one point per line, oldest first, with the basis of each series ------
+check("three points", len(h), 3)
+check("oldest first", [p["ts"] for p in h], [1000000000, 1000003600, 1000007200])
+check("the five original fields are unchanged",
+      {k: h[0][k] for k in ("ts", "b2b", "b2b_reachable", "max_height", "enforcing")},
+      {"ts": 1000000000, "b2b": 60, "b2b_reachable": 40, "max_height": 986000,
+       "enforcing": 40})
+# nodes: b2b_polled_recently where the sample has it, else the rated-good count. The basis
+# is recorded so the page can mark the step rather than drawing it as adoption.
+check("nodes series", [p["nodes"] for p in h], [40, 70, 100])
+check("nodes basis per point", [p["nodes_basis"] for p in h],
+      ["reachable", "recent", "recent"])
+check("nodes >= b2b_reachable on every point",
+      all(p["nodes"] >= p["b2b_reachable"] for p in h), True)
+# net: absent on L1, the good-set split on L2, the polled split on L3.
+check("no net on the ancient point", "net" in h[0], False)
+check("no net_basis on the ancient point", "net_basis" in h[0], False)
+check("net basis per point", [p.get("net_basis") for p in h], [None, "good", "recent"])
+check("L2 net sums to b2b_reachable", sum(h[1]["net"].values()), h[1]["b2b_reachable"])
+check("L3 net sums to b2b_polled_recently",
+      sum(h[2]["net"].values()), h[2]["b2b_polled_recently"])
+check("net always has the four known keys",
+      all(sorted(p["net"]) == ["i2p", "ipv4", "ipv6", "tor"] for p in h if "net" in p), True)
+# storage: absent on L1, present and summing to the polled count after that.
+check("no storage on the ancient point", "storage" in h[0], False)
+check("storage on the two newer points",
+      [("storage" in p) for p in h], [False, True, True])
+check("storage sums to b2b_polled_recently",
+      all(sum(p["storage"].values()) == p["b2b_polled_recently"]
+          for p in h if "storage" in p), True)
+check("archival + pruned + other, in that order",
+      sorted(h[2]["storage"]), ["archival", "other", "pruned"])
+# enforcing stays a count over the rated-good versions map, as it always was.
+check("enforcing is still the rated-good count", [p["enforcing"] for p in h], [40, 30, 35])
+check("enforcing <= b2b_reachable on every point",
+      all(p["enforcing"] <= p["b2b_reachable"] for p in h), True)
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+    else
+        echo "FAIL  seed-publish --no-git did not complete over the fixture" >&2
+        rc=1
+    fi
     exit $rc
 fi
 
-export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+# `seed-publish --no-git`: run every generator against $WORK and stop there. No clone, no
+# fetch, no reset, no deploy key, no stage, no commit, no push -- and REPO is not required.
+# It exists so the generated files can be checked, and the page served from them, on a
+# machine that must not be allowed anywhere near the site repository or the seed host.
+#
+# The default is unchanged: with no flag this script still does exactly what the timer
+# expects. Two differences worth knowing before reading its output:
+#   - $WORK is used AS FOUND. The real run hard-resets to origin/main first, so the
+#     data.json the sanity floor compares against is the published one; here it is whatever
+#     is already in the directory.
+#   - because of that, running it twice over the same census.jsonl trips the forward-only
+#     ts check on the second run, which is the floor working, not a failure of this mode.
+NOGIT=0
+if [ "${1:-}" = "--no-git" ]; then
+    NOGIT=1
+    shift
+fi
 
-[ -n "$REPO" ] || { echo "REPO is not set (the git URL of your census site repo); see /etc/default/seed-publish" >&2; exit 1; }
+if [ "$NOGIT" -eq 0 ]; then
+    export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    [ -n "$REPO" ] || { echo "REPO is not set (the git URL of your census site repo); see /etc/default/seed-publish" >&2; exit 1; }
+fi
 [ -s "$CENSUS" ] || { echo "no census data at $CENSUS" >&2; exit 1; }
 
-if [ ! -d "$WORK/.git" ]; then
+if [ "$NOGIT" -eq 0 ] && [ ! -d "$WORK/.git" ]; then
     echo "cloning site repo into $WORK"
     rm -rf "$WORK"
     git clone --quiet "$REPO" "$WORK" || { echo "clone failed" >&2; exit 1; }
 fi
 
 cd "$WORK" || exit 1
-git config user.email "$GIT_EMAIL"
-git config user.name "$GIT_NAME"
+if [ "$NOGIT" -eq 0 ]; then
+    git config user.email "$GIT_EMAIL"
+    git config user.name "$GIT_NAME"
 
-# Discard any local drift and follow the remote, so a hand edit on GitHub is
-# never silently clobbered into a conflict this script cannot resolve.
-git fetch --quiet origin main 2>/dev/null
-git reset --quiet --hard origin/main 2>/dev/null
+    # Discard any local drift and follow the remote, so a hand edit on GitHub is
+    # never silently clobbered into a conflict this script cannot resolve.
+    git fetch --quiet origin main 2>/dev/null
+    git reset --quiet --hard origin/main 2>/dev/null
+fi
 
 run_py "$CENSUS" "$POLICIES" "$TOOLS" > data.json.new <<'PY'
 import json, sys
@@ -518,7 +707,8 @@ if isinstance(raw_storage, dict):
 # a rule that is no longer in force.
 # Sorted for a stable diff between runs.
 seen = set()
-for field in ("versions", "versions_storage", "heights_by_version"):
+for field in ("versions", "versions_storage", "heights_by_version",
+              "heights_by_version_recent"):
     if isinstance(d.get(field), dict):
         seen.update(d[field].keys())
 d["enforcing_versions"] = enforcing_versions(seen, min_version)
@@ -546,8 +736,13 @@ d["heights"] = {
 # Census lines written before heights_by_version existed have no such field. In
 # that case the key is omitted entirely rather than emitted as zeros, so the
 # page can tell "no data" apart from "data, and it is zero".
-hbv = d.get("heights_by_version")
-if isinstance(hbv, dict):
+#
+# The recently-polled twin, heights_by_enforcement_recent, is derived the SAME way from
+# heights_by_version_recent -- same classifier, same min_version, same bucket names -- so
+# the page can put its height table on the same population as everything else. Additive:
+# heights_by_enforcement keeps its rated-good population and its meaning, because other
+# readers of data.json already have it.
+def _split_by_enforcement(hbv):
     split = {
         "enforcing": {"tip": 0, "near": 0, "day": 0, "behind": 0},
         "not_enforcing": {"tip": 0, "near": 0, "day": 0, "behind": 0},
@@ -561,7 +756,13 @@ if isinstance(hbv, dict):
                 side[bucket] += int(buckets.get(bucket, 0) or 0)
             except (TypeError, ValueError):
                 pass
-    d["heights_by_enforcement"] = split
+    return split
+
+
+for _src, _dst in (("heights_by_version", "heights_by_enforcement"),
+                   ("heights_by_version_recent", "heights_by_enforcement_recent")):
+    if isinstance(d.get(_src), dict):
+        d[_dst] = _split_by_enforcement(d[_src])
 
 print(json.dumps(d, indent=1, sort_keys=True))
 PY
@@ -653,13 +854,51 @@ for line in lines:
     enforcing_count = sum(
         as_int(count) for ua, count in versions.items() if classify_enforcing(ua, min_version)
     )
-    points.append({
+    point = {
         "ts": as_int(rec.get("ts")),
         "b2b": as_int(rec.get("b2b")),
         "b2b_reachable": as_int(rec.get("b2b_reachable")),
         "max_height": as_int(rec.get("max_height")),
         "enforcing": enforcing_count,
-    })
+    }
+
+    # ---- additive series for the page's nodes-over-time, network-mix and storage charts ----
+    # Every field below is new. The five above keep their names, their populations and their
+    # meanings, so an existing reader of history.json sees no change at all.
+    #
+    # Each series records the POPULATION it was measured over, per point, because the seed
+    # started publishing the recently-polled views partway through the series: a chart that
+    # silently splices the two would show a step and read as a change in the network. The
+    # page draws the step as a marked basis change instead. Same pattern, and same reason, as
+    # nodes_peak_basis / nodes_now_basis in releases.json.
+
+    # 1. Nodes over time. b2b_polled_recently where the sample has it, else b2b_reachable
+    #    (the rated-good count, which excludes pruned nodes, so the line steps UP at the
+    #    changeover). nodes is the series to draw; nodes_basis says which it is.
+    recent = as_int(rec.get("b2b_polled_recently"))
+    point["b2b_polled_recently"] = recent
+    point["nodes"] = recent if recent > 0 else point["b2b_reachable"]
+    point["nodes_basis"] = "recent" if recent > 0 else "reachable"
+
+    # 2. Network mix. networks_recent over the polled set where published, else the older
+    #    networks over the rated-good set. Omitted entirely -- not zero-filled -- when the
+    #    sample carries neither, so the page can tell "not measured" from "none".
+    for field, basis in (("networks_recent", "recent"), ("networks", "good")):
+        raw = rec.get(field)
+        if isinstance(raw, dict) and raw:
+            point["net"] = {k: as_int(raw.get(k)) for k in ("tor", "i2p", "ipv4", "ipv6")}
+            point["net_basis"] = basis
+            break
+
+    # 3. Archival vs pruned. Only over the recently-polled population -- there has never been
+    #    another basis for it, because the seeder never rates a pruned node good -- so there
+    #    is no basis field here. Omitted when the sample predates the split.
+    if any(k in rec for k in ("storage_archival", "storage_pruned", "storage_other")):
+        point["storage"] = {"archival": as_int(rec.get("storage_archival")),
+                            "pruned": as_int(rec.get("storage_pruned")),
+                            "other": as_int(rec.get("storage_other"))}
+
+    points.append(point)
 
 if points:
     sys.stdout.write(json.dumps(points, separators=(",", ":")) + "\n")
@@ -780,6 +1019,15 @@ if [ -f "$DUMP" ]; then
         echo "fork dump has only $rows rows, keeping the previous file" >&2
         rm -f seeds.txt.new
     fi
+fi
+
+if [ "$NOGIT" -eq 1 ]; then
+    echo "--no-git: generated in $WORK, nothing staged, committed or pushed"
+    for _f in data.json history.json releases.json policy-history.json spam-share.json \
+              knots-releases.json stable-nodes.json seeds.txt; do
+        [ -f "$_f" ] && echo "  $_f  $(wc -c < "$_f") bytes"
+    done
+    exit 0
 fi
 
 # Stage first, then compare against the index. `git diff` on its own reports no
