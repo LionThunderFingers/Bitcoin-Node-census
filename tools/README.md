@@ -108,6 +108,21 @@ clone of this repo, so a push here cannot change what runs on the host.
     exists cannot be told apart by its string. Nor can one that only appeared after the last
     tag download before the release. Self-builders who ran a version before its tag are
     undercounted, by choice.
+- `gen_switched_nodes.py` counts node addresses that switched between SHA256 and BLAKE2b, from
+  the private daily dumps in `/var/lib/seed-archive/dumps`. `seed-switched.timer` runs it once a
+  day (00:50 UTC, after `seed-archive`); the hourly publish only validates and copies the result.
+  - *Definition.* A check is a handshake newer than the last one known for that address, at most
+    one per dump; a repeated old record is not a check. Switched = the first check on record was
+    on one chain and the latest 3 or more in a row are on the other. An address that changed 3 or
+    more times needs 14 in a row. All other addresses seen on both chains are published as
+    `unconfirmed` or `back_and_forth`.
+  - *Files*, in `/var/lib/seed-switched` (root, 0700): `state.tsv` holds **node addresses, never
+    commit or publish it**; `switched-nodes.json` holds counts only. Deleting `state.tsv` is safe:
+    the next run rebuilds it from the archives with the same result. A changed or late archive
+    triggers the same rebuild, unless older archives have been deleted by then.
+  - *Failures.* A missing day is skipped and counted in `days_missing`; so is a corrupt archive,
+    until it is replaced. If the job fails, the last good result stays published and the panel
+    shows its date. Check `journalctl -u seed-switched`.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
 - `seed-publish` turns the newest census line and the whole series into `data.json`, `history.json`,
   `policy-history.json`, `releases.json`, `spam-share.json`, `knots-releases.json`, `seeds.txt` and
@@ -140,13 +155,14 @@ install -m 0755 tools/seed-census         /usr/local/bin/seed-census
 install -m 0755 tools/seed-stable.py      /usr/local/bin/seed-stable
 install -m 0755 tools/seed-publish        /usr/local/bin/seed-publish
 install -d -m 0755 /usr/local/lib/census-tools
-install -m 0755 tools/policy_model.py tools/gen_releases.py tools/gen_policy_history.py tools/gen_spam_share.py /usr/local/lib/census-tools/
+install -m 0755 tools/policy_model.py tools/gen_releases.py tools/gen_policy_history.py tools/gen_spam_share.py tools/gen_switched_nodes.py /usr/local/lib/census-tools/
 # NOT optional: policy_model refuses to classify anything without a tag list, so a deploy
 # that forgets this file fails closed (the publish aborts) rather than trusting user agents.
 install -m 0644 tools/knots-tags.default.json /usr/local/lib/census-tools/
 install -m 0600 tools/seed-publish.default.example /etc/default/seed-publish   # then edit
 cp -r tools/systemd/* /etc/systemd/system/
-systemctl daemon-reload && systemctl enable --now seed-census.timer seed-publish.timer
+systemctl daemon-reload && systemctl enable --now seed-census.timer seed-publish.timer seed-switched.timer
+systemctl start seed-switched   # first run reads every archive, then check `journalctl -u seed-switched`
 ```
 
 The cesspool fetcher is installed separately:
@@ -250,6 +266,20 @@ changed a published field's meaning, which the downstream contract forbids.
 | `c2` | the node count `s2` was measured over. |
 
 `s` and `c` are unchanged and still over the rated-good set.
+
+`switched-nodes.json` (a new file, optional), from `gen_switched_nodes.py` via `seed-publish`:
+
+| field | meaning |
+| --- | --- |
+| `as_of`, `first_day`, `last_day` | newest handshake read (unix seconds), first and last daily dump. |
+| `days_read`, `days_missing` | dumps used, and days in that span without a readable one. |
+| `confirm_checks` | checks in a row on the new chain before a switch counts. |
+| `to_blake2b`, `to_sha256` | `count`; `answering_1d`, those with a handshake in the 24 hours before `as_of`; `networks`, `{tor,i2p,ipv4,ipv6}`, sums to `count`. |
+| `net_to_blake2b` | `to_blake2b.count - to_sha256.count`. Can be negative. |
+| `unconfirmed` | per direction, addresses that changed but have too few checks since. Not in `count`. |
+| `back_and_forth` | addresses that answered on both chains and are in neither of the above. |
+| `first_seen_on` | every address that ever answered, by the chain of its first check. |
+| `series` | one point per day: running totals of today's `count`, each switch on the day of its first check on the new chain. Rewritten daily, not a log of past publishes. |
 
 One behaviour change worth flagging to consumers, because it is a fix rather than an
 addition: `gen_spam_share.ua_group()` now tag-verifies **every** user agent, not only those

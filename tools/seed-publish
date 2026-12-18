@@ -81,6 +81,9 @@ export TOOLS
 # the previous spam-share.json (or writes one with days: [] on the very first publish; see the
 # spam-share step below). A fetch failure never blocks the publish.
 CESSPOOL_CACHE="${CESSPOOL_CACHE:-/var/lib/census-cesspool}"
+# Counts written once a day by seed-switched.service from the private dump archive. Optional:
+# this script only validates and copies the last good result, it never opens an archive.
+SWITCHED_JSON="${SWITCHED_JSON:-/var/lib/seed-switched/switched-nodes.json}"
 
 for _old in ACTIVATION ACTIVATION_END ENFORCING_MIN_VERSION ENFORCING_JSON; do
     eval "_v=\${$_old:-}"
@@ -326,8 +329,8 @@ PY
     # Also run the shared tools' own self-tests (policy model, the two generators and the
     # stable-list window rule), so one --self-test proves every consensus-sensitive path.
     # Requires the clone to be present.
-    for _m in policy_model gen_releases gen_policy_history gen_spam_share seed-stable \
-              knots-tags-fetch; do
+    for _m in policy_model gen_releases gen_policy_history gen_spam_share gen_switched_nodes \
+              seed-stable knots-tags-fetch; do
         # seed-stable and knots-tags-fetch are installed on PATH on the seed host (that is
         # how the publish step below and the timer find them), so fall back to that when
         # they are not next to the shared modules.
@@ -783,6 +786,30 @@ PY
         echo "FAIL  seed-publish --no-git did not complete over the pre-release fixture" >&2
         rc=1
     fi
+
+    # ---- switched-nodes.json is optional and gated -----------------------------------
+    # Missing, good, then refused: the publish always completes, and a file carrying anything
+    # but counts never replaces the one already published.
+    echo "--- switched-nodes.json through --no-git ---"
+    SW_GOOD='{"as_of":1793306628,"first_day":"2026-10-29","last_day":"2026-10-29","days_read":1,"days_missing":0,"confirm_checks":3,"to_blake2b":{"count":1,"answering_1d":1,"networks":{"tor":1,"i2p":0,"ipv4":0,"ipv6":0}},"to_sha256":{"count":0,"answering_1d":0,"networks":{"tor":0,"i2p":0,"ipv4":0,"ipv6":0}},"net_to_blake2b":1,"unconfirmed":{"to_blake2b":0,"to_sha256":0},"back_and_forth":0,"first_seen_on":{"blake2b":0,"sha256":1},"series":[{"day":"2026-10-29","to_blake2b":1,"to_sha256":0}]}'
+    sw_case() {  # <label> <source content, or MISSING> <wanted switched-nodes.json, or MISSING>
+        rm -f "$gw/data.json" "$st_tmp/sw.json"
+        [ "$2" = "MISSING" ] || printf '%s\n' "$2" > "$st_tmp/sw.json"
+        _ok=1
+        CENSUS="$st_tmp/census.jsonl" WORK="$gw" POLICIES="$gw/policies.json" \
+            CESSPOOL_CACHE="$st_tmp/nocache" SWITCHED_JSON="$st_tmp/sw.json" \
+            "$0" --no-git >/dev/null 2>&1 && [ -s "$gw/data.json" ] || _ok=0
+        [ "$(cat "$gw/switched-nodes.json" 2>/dev/null || echo MISSING)" = "$3" ] || _ok=0
+        [ ! -e "$gw/switched-nodes.json.new" ] || _ok=0
+        if [ "$_ok" -eq 1 ]; then echo "ok    $1"; else echo "FAIL  $1"; rc=1; fi
+    }
+    rm -f "$gw/switched-nodes.json"
+    sw_case "no result yet: publishes without it"  MISSING "MISSING"
+    sw_case "a good result is published"           "$SW_GOOD" "$SW_GOOD"
+    sw_case "an address in it: previous file kept" \
+        "${SW_GOOD%?},\"who\":\"203.0.113.7:8333\"}" "$SW_GOOD"
+    sw_case "a truncated result: previous file kept" "${SW_GOOD%????????}" "$SW_GOOD"
+    sw_case "result gone again: previous file kept" MISSING "$SW_GOOD"
     exit $rc
 fi
 
@@ -1254,6 +1281,12 @@ else
     echo "spam-share: cesspool cache missing or unreadable, keeping the previous spam-share.json" >&2
 fi
 
+# switched-nodes.json: --check accepts whole numbers and dates only, so nothing from the private
+# archive can pass through here. Missing or refused: the previous file stays.
+if [ -f "$SWITCHED_JSON" ]; then
+    gen_one gen_switched_nodes.py switched-nodes.json --check "$SWITCHED_JSON"
+fi
+
 # Stable-node list, for people running a curated fixed-list seed. Evidence for a
 # human to curate from, not a list to serve unexamined.
 DUMP="${DUMP:-/var/lib/dnsseed/dnsseed.dump}"
@@ -1300,7 +1333,7 @@ fi
 if [ "$NOGIT" -eq 1 ]; then
     echo "--no-git: generated in $WORK, nothing staged, committed or pushed"
     for _f in data.json history.json releases.json policy-history.json spam-share.json \
-              knots-releases.json stable-nodes.json seeds.txt; do
+              knots-releases.json switched-nodes.json stable-nodes.json seeds.txt; do
         [ -f "$_f" ] && echo "  $_f  $(wc -c < "$_f") bytes"
     done
     exit 0
@@ -1333,7 +1366,8 @@ if [ -f stable-nodes.json ]; then
     git add -- stable-nodes.json \
         || echo "could not stage stable-nodes.json, continuing without it" >&2
 fi
-for _f in releases.json policy-history.json spam-share.json knots-releases.json; do
+for _f in releases.json policy-history.json spam-share.json knots-releases.json \
+          switched-nodes.json; do
     [ -f "$_f" ] && { git add -- "$_f" || echo "could not stage $_f, continuing without it" >&2; }
 done
 if [ -f seeds.txt ]; then

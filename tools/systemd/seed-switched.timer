@@ -1,0 +1,11 @@
+[Unit]
+Description=Count nodes that switched chain, daily after seed-archive
+
+[Timer]
+# seed-archive.timer fires at 00:20 UTC.
+OnCalendar=*-*-* 00:50:00 UTC
+AccuracySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

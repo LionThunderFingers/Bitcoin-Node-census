@@ -1,0 +1,24 @@
+[Unit]
+Description=Count nodes that switched chain, from the private daily seeder dumps
+# Ordering only: if today's dump is still being written, wait for it.
+After=seed-archive.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/census-tools/gen_switched_nodes.py /var/lib/seed-archive/dumps /var/lib/seed-switched
+# Holds node addresses (state.tsv): root only. seed-publish runs as root and copies the counts.
+StateDirectory=seed-switched
+StateDirectoryMode=0700
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=256M
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+RestrictSUIDSGID=true
+LockPersonality=true
