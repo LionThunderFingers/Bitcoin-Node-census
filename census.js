@@ -249,8 +249,12 @@ function renderTiles(d) {
       " It is deliberately not a share of every address the crawler has ever been handed " +
       (numOr(d.total, null) === null ? "" : "(" + fmt(numOr(d.total, 0)) + ") ") +
       "— most of those have never answered at all, so that denominator would understate " +
-      "this chain by a wide margin. The crawler also bootstraps from BLAKE2b seeds, so even " +
-      "this figure overstates the BLAKE2b share of the whole Bitcoin network.";
+      "this chain by a wide margin. Read it loosely: this is a BLAKE2b seed, so it re-polls " +
+      "fork nodes far more often than the rest, and the denominator therefore depends on " +
+      "how recently the crawler happened to get round to nodes it is not looking for. " +
+      "Between two samples an hour apart this figure has read 47% and 73% with the BLAKE2b " +
+      "count unchanged. It also bootstraps from BLAKE2b seeds, so on top of that it " +
+      "overstates the BLAKE2b share of the whole Bitcoin network.";
   }
 
   // The one scope note, stated once, beside the count it is about.
@@ -479,16 +483,21 @@ function renderNetworks(d) {
       "field.";
 }
 
-// ---- Node reliability: the crawler's own 30-day uptime record, in bands ----
+// ---- Node reliability: the crawler's own 7-day uptime record, in bands ----
 // Drawn with the same bars as the network split, over the same population, so the two read
 // as one pair. Absent in samples written before the field existed: the section hides rather
 // than rendering an empty or zeroed panel.
+//
+// 7 days and not 30: the seeder's 30-day column is depressed for the whole population at
+// once, by a service restart and by the rule that time before an address was first known
+// counts as downtime, so on live data not one node reached 99% and the distribution said
+// nothing about the nodes. A top band nothing can reach measures the seeder instead.
 function renderReliability(d) {
   const sec = $("reliabilitySection");
   if (!sec) return;
-  const u = obj(d.uptime30d_recent);
+  const u = obj(d.uptime7d_recent);
   const ROWS = [
-    ["Reachable 99% of the last 30 days or more", "p99"],
+    ["Reachable 99% of the last 7 days or more", "p99"],
     ["90 to 99%", "p90"],
     ["50 to 90%", "p50"],
     ["Under 50%", "low"]
@@ -515,11 +524,11 @@ function renderReliability(d) {
     el("span", { class: "bar-track" },
       el("span", { class: "bar-fill", style: "width:" + (n / max * 100).toFixed(1) + "%" })))));
   $("reliabilityNote").textContent = "Counts the " + fmt(total) + " BLAKE2b nodes answering " +
-    "now, by the crawler’s own 30-day uptime average for each address. " +
-    "Read the bottom bands carefully: the seed counts the time before it first knew an " +
-    "address as downtime (see the LionSeed commit “count time before a node was known as " +
-    "downtime”), so a node the crawler met a week ago reads near 25% however reliable it has " +
-    "been since. A new node and an unreliable one look the same here.";
+    "now, by the crawler’s own 7-day uptime average for each address. " +
+    "One caveat: the seed counts the time before it first knew an address as downtime (see " +
+    "the LionSeed commit “count time before a node was known as downtime”), so a node the " +
+    "crawler first met two days ago cannot read above about 30% however reliable it has " +
+    "been. In the bottom bands a new node and an unreliable one look the same.";
 }
 
 // ---- Are nodes agreeing on the chain? (aggregate + split by enforcement status) ----
@@ -697,13 +706,6 @@ function renderActivation() {
   // publisher) scores as an em-dash: guessing it from user-agent strings in the browser
   // would be a second, divergent copy of a consensus-sensitive classifier.
   const rd = readiness(basis, target.list);
-  const readyPct = rd && rd.pct !== null ? pctStr(rd.pct) : DASH;
-  const readyLbl = named ? "on a release enforcing " + named : "on a release enforcing it";
-  const readySub = !basis
-    ? "no population to measure against in this sample"
-    : rd === null
-      ? "this sample publishes no list of the releases enforcing it"
-      : fmt(rd.ready) + " of " + fmt(basis.total) + " " + basis.label;
 
   // --- Neutral fallback: without a height and an activation there is no honest state. ---
   if (tip === null || target.activation === null) {
@@ -712,7 +714,6 @@ function renderActivation() {
     windowLine.hidden = true;
     setTile("cdBlocks", DASH, "blocks remaining", "");
     setTile("cdDays", DASH, "days, at ~10 min/block", "");
-    setTile("cdReady", readyPct, readyLbl, readySub);
     renderNotEnforcing(basis, rd, named);
     return;
   }
@@ -737,7 +738,6 @@ function renderActivation() {
     const remaining = target.activation - tip;
     setTile("cdBlocks", fmt(remaining), "blocks remaining", "");
     setTile("cdDays", days(remaining), "days, at ~10 min/block", "");
-    setTile("cdReady", readyPct, readyLbl, readySub);
     renderNotEnforcing(basis, rd, named);
     return;
   }
@@ -764,7 +764,6 @@ function renderActivation() {
       "about " + days(elapsed) + " days, at ~10 min/block");
     setTile("cdDays", fmt(left), "days until RDTS expires on " + utcDate(target.endTime),
       "the end is set by time (median time past), not by a block height");
-    setTile("cdReady", readyPct, readyLbl, readySub);
     renderNotEnforcing(basis, rd, named);
     return;
   }
@@ -791,7 +790,6 @@ function renderActivation() {
       "about " + days(toEnd) + " days, at ~10 min/block");
   }
 
-  setTile("cdReady", readyPct, readyLbl, readySub);
   renderNotEnforcing(basis, rd, named);
 }
 
@@ -1301,27 +1299,34 @@ function renderPolicyHistory(h, labels) {
     // the fallback for points published before the newer pair existed. Preferred per point,
     // and the basis is kept so the sample where the two meet can be marked: the share steps
     // there, and that step is a change of measurement, not of adoption.
+    // BOTH groupings are kept on the point; which one the chart draws is decided once, for
+    // the whole series, below. buckets_recent / total_recent group the population every
+    // other panel counts; buckets is the older rated-good view, which excludes pruned nodes.
     const br = obj(raw.buckets_recent), tr = Math.max(0, numOr(raw.total_recent, 0));
     const bg = obj(raw.buckets);
-    let buckets, denom, basis;
-    if (br && tr > 0) { buckets = br; denom = tr; basis = "recent"; }
-    else if (bg && reach > 0) { buckets = bg; denom = reach; basis = "good"; }
-    else continue;  // no denominator to divide by -> leave it out, never a fake 0%
-    pts.push({ ts, reach, buckets, denom, basis });
+    const rec = br && tr > 0 ? { buckets: br, denom: tr } : null;
+    const good = bg && reach > 0 ? { buckets: bg, denom: reach } : null;
+    if (!rec && !good) continue;  // no denominator to divide by -> never a fake 0%
+    pts.push({ ts, reach, rec, good });
   }
   pts.sort((a, b) => a.ts - b.ts);
   if (pts.length < 2) { sec.hidden = true; return; }
-  const ids = [];
-  if (pts.some(p => "pre" in p.buckets)) ids.push("pre");
-  for (const p of pts) for (const k of Object.keys(p.buckets)) if (!ids.includes(k)) ids.push(k);
-  if (!ids.length) { sec.hidden = true; return; }
-  // The first point on the wider basis, when the series carries both. Drawn as a dashed
-  // rule and named in the caption.
-  let switchTs = null;
-  for (let i = 1; i < pts.length; i++) {
-    if (pts[i].basis === "recent" && pts[i - 1].basis === "good") { switchTs = pts[i].ts; break; }
+  // One basis for the whole chart, by the same rule every other chart here uses: the wider
+  // population is drawn only once it has a week of its own samples behind it, so a short
+  // tail of it is never spliced onto the end of the narrower line.
+  const ch = chooseBasis(pts, p => p.rec !== null);
+  for (const p of pts) {
+    const side = basisPick(ch, p, p.rec, p.good);
+    if (side) { p.buckets = side.buckets; p.denom = side.denom; }
   }
-  POLICY_SERIES = { pts, ids, labels: labels || {}, switchTs };
+  const usable = pts.filter(p => p.buckets);
+  if (usable.length < 2) { sec.hidden = true; return; }
+  const ids = [];
+  if (usable.some(p => "pre" in p.buckets)) ids.push("pre");
+  for (const p of usable) for (const k of Object.keys(p.buckets)) if (!ids.includes(k)) ids.push(k);
+  if (!ids.length) { sec.hidden = true; return; }
+  POLICY_SERIES = { pts: usable, ids, labels: labels || {}, basis: ch,
+                    switchTs: ch.switchTs };
   sec.hidden = false;
   drawPolicyChart();
 }
@@ -1417,15 +1422,13 @@ function drawPolicyChart() {
   $("pcCap").textContent = fmt(pts.length) + " samples, " + utcLabel(pts[0].ts) + " to " +
     utcLabel(last.ts) + ". Each node counted once, in the newest policy its software " +
     "enforces, as a share of the " + fmt(last.denom) + " " +
-    (last.basis === "recent" ? "BLAKE2b nodes answering now" :
+    (POLICY_SERIES.basis.useNew ? "BLAKE2b nodes answering now" :
       "BLAKE2b nodes the seeder rated good") + " at the latest sample. " +
     "Dashed lines mark the first time the crawler saw a final (non-candidate) build of each " +
-    "policy's release" +
-    (sw && sw > t0 && sw <= t1
-      ? ", and " + utcLabel(sw) + ", where the denominator widens from the seeder's " +
-        "rated-good set to every node answering: pruned nodes enter the chart there, so a " +
-        "share can step at that sample. That is a change of measurement, not of adoption."
-      : ".");
+    "policy's release." +
+    basisNote(POLICY_SERIES.basis,
+              "the seeder's rated-good set",
+              "every node answering");
 }
 
 // ---- spam share and node versions (spam-share.json) ----
@@ -1494,28 +1497,38 @@ function renderSpamShare(d) {
     const n = numOr(r.n, 0);
     const w = pct(r.w), m = pct(r.m);
     // s2 / c2 are the version shares over the population every other panel counts
-    // (archival and pruned together); s / c are the older rated-good pair. Preferred per
-    // day, so a series that spans the changeover draws the wider basis wherever it exists
-    // and the older one before that. sb records which, so the step can be marked.
+    // (archival and pruned together); s / c are the older rated-good pair. BOTH are kept on
+    // the row: which one the band draws is decided once, for the whole series, below, by
+    // the same rule the line charts use.
     const shares = v => {
       if (!Array.isArray(v) || v.length !== groups.length) return null;
       const t = v.map(pct);
       return t.every(x => x !== null) ? t : null;
     };
+    const pos = v => { const x = numOr(v, null); return x !== null && x > 0 ? x : null; };
     const sRecent = shares(r.s2), sGood = shares(r.s);
-    const s = sRecent || sGood;
-    const sb = s === null ? null : (sRecent ? "recent" : "good");
-    const c = numOr(sRecent ? r.c2 : r.c, null);
-    rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0, s, sb,
-                   c: s && c !== null && c > 0 ? c : null, t: n > 0 && w !== null ? tArr(r.t) : null });
+    rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0,
+                   sRecent, sGood, cRecent: sRecent ? pos(r.c2) : null,
+                   cGood: sGood ? pos(r.c) : null,
+                   t: n > 0 && w !== null ? tArr(r.t) : null });
   }
   const keys = [...rows.keys()].sort((a, b) => a - b);
   const days = [];
   if (groups.length && keys.length && keys[keys.length - 1] - keys[0] < 3000) {
     for (let k = keys[0]; k <= keys[keys.length - 1]; k++) {
-      const r = rows.get(k) || { w: null, m: null, n: 0, s: null, sb: null, c: null, t: null };
-      days.push({ date: ssIso(k), w: r.w, m: r.m, n: r.n, s: r.s, sb: r.sb, c: r.c, t: r.t });
+      const r = rows.get(k) || { w: null, m: null, n: 0, sRecent: null, sGood: null,
+                                 cRecent: null, cGood: null, t: null };
+      days.push({ date: ssIso(k), ts: k * 86400, w: r.w, m: r.m, n: r.n, t: r.t,
+                  sRecent: r.sRecent, sGood: r.sGood, cRecent: r.cRecent, cGood: r.cGood });
     }
+  }
+  // One basis for the whole band. This axis is UTC days, not hourly samples, so the same
+  // "a week of its own history" rule is 7 here rather than 168.
+  const spamBasis = chooseBasis(days, d => d.sRecent !== null, 7);
+  for (const d of days) {
+    d.s = basisPick(spamBasis, d, d.sRecent, d.sGood);
+    d.c = d.s === null ? null : (d.s === d.sRecent ? d.cRecent : d.cGood);
+    d.sb = d.s === null ? null : (d.s === d.sRecent ? "recent" : "good");
   }
   const haveChart = days.filter(x => x.w !== null).length >= 2;
   const idx = {}; days.forEach((x, i) => { idx[x.date] = i; });
@@ -1571,6 +1584,9 @@ function renderSpamShare(d) {
   const btime = lb ? numOr(lb.time, null) : null;
   // The first day drawn on the wider population, when the series carries both. Marked with
   // the same dashing as a release marker and named in the note under the chart.
+  // Only ever -1 or one index: sb is "recent" from the chosen switch onward and "good"
+  // before it, and when the wider basis has not earned the switch yet no day carries
+  // "recent" at all, so no marker is drawn.
   let switchIdx = -1, prevBasis = null;
   for (let i = 0; i < days.length; i++) {
     if (!days[i].s) continue;
@@ -1584,7 +1600,7 @@ function renderSpamShare(d) {
   SPAM_SERIES = {
     days, idx, groups: haveChart ? groups : [], markers, eras, haveChart,
     types: haveTypes ? types : [], newTypes, last24t, switchIdx, lastBasis,
-    smallBelow,
+    smallBelow, spamBasis,
     grader: gv, last24: obj(d.last24h) ? frac(d.last24h.share) : null,
     btime: btime !== null && btime > 0 ? btime : null,
     height: height !== null && height > 0 ? Math.floor(height) : null,
@@ -1925,10 +1941,18 @@ function drawSpamChart() {
     ? ", so both are thin bands at the very top of the stack, drawn with their own colour outline. "
     : ". ") : "") + "Exact values are in the readout." +
     (S.firstS > 0 ? " No version data before " + days[S.firstS].date + "." : "") +
-    (S.switchIdx > 0 ? " The dashed line in the lower panel is " + days[S.switchIdx].date +
-      ", where the version shares start counting every node answering rather than only the " +
-      "seeder's rated-good set: pruned nodes enter the stack there, so a band can step at " +
-      "that day. That is a change of measurement, not of adoption." : "");
+    (S.switchIdx > 0
+      ? " The dashed line in the lower panel is " + days[S.switchIdx].date +
+        ", where the version shares start counting every node answering rather than only the " +
+        "seeder's rated-good set: pruned nodes enter the stack there, so a band can step at " +
+        "that day. That is a change of measurement, not of adoption."
+      : " The lower panel counts the nodes the seeder rates good, which excludes pruned " +
+        "nodes" + (S.spamBasis && S.spamBasis.run > 0
+          ? "; the seed has published the same split over every node answering for " +
+            fmt(S.spamBasis.run) + " day" + (S.spamBasis.run === 1 ? "" : "s") + " so far, " +
+            "and this panel switches to it once there is a week of it rather than splicing " +
+            "a short tail onto the end"
+          : "") + ".");
 }
 
 function ssPlace() {
@@ -2134,18 +2158,75 @@ function drawLineChart(host, legendHost, pts, series, opts) {
   }
 }
 
-// Where a per-point basis string changes from `from` to `to`: the sample whose figures are
-// the first on the wider population. Returned as a marker list so a series with no such
-// point produces no annotation at all.
-function basisSwitch(pts, field, from, to) {
-  let prev = null;
-  for (const p of pts) {
-    const b = typeof p[field] === "string" ? p[field] : null;
-    if (b === null) continue;
-    if (prev === from && b === to) return [{ ts: p.ts }];
-    prev = b;
+// ---- choosing ONE population for a whole chart ----
+//
+// Several series exist on two populations: the seeder's rated-good set, which the census
+// has always published, and the wider recently-polled set, which it started publishing
+// later. A chart must draw one of them from end to end. Splicing them produces a step that
+// looks exactly like a change in the network and is not one.
+//
+// The rule, applied identically by every chart here: the newer basis is drawn only once it
+// has at least a week of its own history behind it. Until then the chart stays entirely on
+// the older basis and the caption says which set it counts and that it will switch. This
+// exists because the first version of this page drew fifty days of rated-good data and a
+// SINGLE final point on the polled basis, which rendered as a near-vertical cliff at the
+// right-hand edge -- Tor apparently falling from 50% to 39% in one hour.
+//
+// 168 = 7 x 24 hourly samples.
+const MIN_BASIS_SAMPLES = 168;
+
+// How many points at the END of the series carry the newer basis. Counted as a trailing
+// run, not a total, because that is what makes a one-point tail fail the test.
+function newBasisRun(pts, hasNew) {
+  let n = 0;
+  for (let i = pts.length - 1; i >= 0 && hasNew(pts[i]); i--) n++;
+  return n;
+}
+
+// Decide, for one series: { useNew, run, switchTs }. switchTs is the first point of the
+// trailing run, and is null unless the newer basis actually qualified -- an unmarked switch
+// and a marked one are the only two honest options, and this returns the mark for the
+// second.
+function chooseBasis(pts, hasNew, minRun) {
+  const need = minRun === undefined ? MIN_BASIS_SAMPLES : minRun;
+  const run = newBasisRun(pts, hasNew);
+  const useNew = run >= need;
+  return { useNew, run,
+           switchTs: useNew && run < pts.length ? pts[pts.length - run].ts : null };
+}
+
+// Per point, which side to draw. Before the switch the chart stays on the older basis so
+// the earlier history is not thrown away; from the switch onward it is on the newer one,
+// and the dashed rule at switchTs tells the reader the step there is the measurement
+// changing. Exactly one switch, never an alternation.
+function basisPick(choice, p, newer, older) {
+  const useNewHere = choice.useNew && (choice.switchTs === null || p.ts >= choice.switchTs);
+  if (useNewHere && newer !== null && newer !== undefined) return newer;
+  return (older === null || older === undefined)
+    ? (newer === undefined ? null : newer) : older;
+}
+
+// The caption sentence that goes with that decision, so every chart words it the same way.
+// `older` and `newer` name the two populations in the chart's own terms.
+// `older` and `newer` are short noun phrases that have to read inside "switches from X to
+// Y", so neither may trail a relative clause. The reason the two populations differ is
+// spelled out once, in the sentence that only appears while the chart is still on the
+// older one.
+function basisNote(choice, older, newer, unit) {
+  const u = unit || "sample";
+  if (choice.useNew) {
+    return choice.switchTs === null ? "" :
+      " The dashed line is " + utcLabel(choice.switchTs) + ", where this switches from " +
+      older + " to " + newer + ": pruned nodes enter the count there, so a value can step " +
+      "at that point. That is a change of measurement, not of the network.";
   }
-  return [];
+  return " Counted over " + older + ", which excludes pruned nodes. " + (choice.run > 0
+    ? "The seed has published the same split over " + newer + " for " + fmt(choice.run) +
+      " " + u + (choice.run === 1 ? "" : "s") + " so far; this chart switches to it once " +
+      "there is a week of it, rather than splicing a short tail of it onto the end of what " +
+      "is drawn here."
+    : "This sample publishes no split over " + newer + "; the chart will switch to that " +
+      "once the seed has published a week of it.");
 }
 
 function drawHistoryCharts() {
@@ -2153,72 +2234,81 @@ function drawHistoryCharts() {
   const pts = HISTORY;
   const last = pts[pts.length - 1];
 
+  // A crawler changeover is marked on every count chart: the samples either side of it were
+  // taken by different instruments against different address tables, so the step across it
+  // is not growth. Flagged by seed-publish, which is the only place that sees the whole
+  // series; the page never hardcodes a date.
+  const crawlerMarks = pts.filter(p => p.crawler_change).map(p => ({ ts: p.ts }));
+  const crawlerNote = crawlerMarks.length
+    ? " The dashed line at " + utcLabel(crawlerMarks[crawlerMarks.length - 1].ts) +
+      " is a crawler changeover: the number of addresses this seed knows about jumped " +
+      "several-fold in one sample, so the counts either side of it were measured against " +
+      "different address tables. The rise across it is the new crawler finding the network, " +
+      "not the network growing."
+    : "";
+
   // ---- 1. nodes over time ----
   const sec1 = $("nodesChartSection");
   if (sec1) {
     sec1.hidden = false;
-    const marks = basisSwitch(pts, "nodes_basis", "reachable", "recent");
-    // The legend reports the newest point, so its label has to name the basis that point
-    // was measured on: calling a rated-good count "nodes answering" would be a plain
-    // mislabel on a sample published before the wider field existed.
+    // Both counts are published on every point, so the chart picks one and draws only that
+    // one. b2b_polled_recently is the wider, preferred population; b2b_reachable is the
+    // rated-good count the census has always carried.
+    const ch = chooseBasis(pts, p => p.polled !== null && p.polled > 0);
+    const at = p => basisPick(ch, p, p.polled, p.reachable);
+    const label = ch.useNew ? "BLAKE2b nodes answering" : "BLAKE2b nodes rated good";
+    const lastV = at(last);
     drawLineChart($("ncHost"), $("ncLegend"), pts,
-      [{ label: last.nodes_basis === "reachable"
-                  ? "BLAKE2b nodes rated good" : "BLAKE2b nodes answering",
-         color: "var(--beacon)",
-         at: p => p.nodes === null ? null : p.nodes }],
-      { aria: "Line chart: the number of BLAKE2b nodes that answered the crawler at each " +
-              "hourly sample, " + utcLabel(pts[0].ts) + " to " + utcLabel(last.ts) + ".",
-        marks });
+      [{ label, color: "var(--beacon)", at: p => { const v = at(p); return v === null || v <= 0 ? null : v; } }],
+      { aria: "Line chart: " + label.toLowerCase() + " at each hourly sample, " +
+              utcLabel(pts[0].ts) + " to " + utcLabel(last.ts) + ".",
+        marks: crawlerMarks.concat(ch.switchTs === null ? [] : [{ ts: ch.switchTs }]) });
     $("ncCap").textContent = fmt(pts.length) + " hourly samples, " + utcLabel(pts[0].ts) +
       " to " + utcLabel(last.ts) + ". Latest: " +
-      (last.nodes === null ? DASH : fmt(last.nodes)) + " nodes" +
-      (last.nodes_basis === "reachable"
-        ? ", counted over the seeder's rated-good set because this sample publishes nothing " +
-          "wider."
-        : ".") +
-      (marks.length
-        ? " The dashed line is " + utcLabel(marks[0].ts) + ", where the series starts counting " +
-          "every node answering rather than only the seeder's rated-good set: pruned nodes " +
-          "enter it there, so the line steps up at that sample. That is a change of " +
-          "measurement, not of growth."
-        : "") +
-      " A lower bound measured by one crawler.";
+      (lastV === null ? DASH : fmt(lastV)) + " " + label.toLowerCase().replace("blake2b ", "") +
+      "." +
+      basisNote(ch, "the seeder's rated-good set",
+                "every node answering") +
+      crawlerNote + " A lower bound measured by one crawler.";
   }
 
   // ---- 2. network mix over time ----
   // Shares, not counts, because the question is composition; the count is the chart above.
-  const mixPts = pts.filter(p => p.net !== null);
   const wrap = $("netMixWrap");
   if (wrap) {
+    // Pick the basis over the points that have EITHER split, then keep only the points that
+    // carry the chosen one. Choosing first and filtering second is what stops a short tail
+    // of the newer split from being spliced onto the end of the older line.
+    const anyNet = pts.filter(p => p.netGood !== null || p.netRecent !== null);
+    const ch = chooseBasis(anyNet, p => p.netRecent !== null);
+    const netAt = p => basisPick(ch, p, p.netRecent, p.netGood);
+    const mixPts = anyNet.filter(p => netAt(p) !== null);
     if (mixPts.length < 2) {
       wrap.hidden = true;
     } else {
       wrap.hidden = false;
       const shareOf = k => p => {
-        const t = p.netTotal;
-        return t > 0 ? clamp(numOr(p.net[k], 0) / t * 100, 0, 100) : null;
+        const n = netAt(p);
+        if (!n) return null;
+        const t = n.tor + n.i2p + n.ipv4 + n.ipv6;
+        return t > 0 ? clamp(numOr(n[k], 0) / t * 100, 0, 100) : null;
       };
       const NET = [["Tor", "tor", "var(--beacon)"], ["I2P", "i2p", "var(--signal)"],
                    ["IPv4", "ipv4", "var(--ok)"], ["IPv6", "ipv6", "var(--crit)"]];
-      const marks = basisSwitch(mixPts, "net_basis", "good", "recent");
       drawLineChart($("nmHost"), $("nmLegend"), mixPts,
         NET.map(([label, k, color]) => ({ label, color, at: shareOf(k) })),
         { max: 100, fmtVal: v => Math.round(v) + "%",
           aria: "Multi-line chart: the share of BLAKE2b nodes reached on Tor, I2P, IPv4 and " +
                 "IPv6 over time, the four summing to 100.",
-          marks });
-      const mLast = mixPts[mixPts.length - 1];
+          marks: ch.switchTs === null ? [] : [{ ts: ch.switchTs }] });
+      const mLast = mixPts[mixPts.length - 1], n = netAt(mLast);
       $("nmCap").textContent = fmt(mixPts.length) + " samples, " + utcLabel(mixPts[0].ts) +
         " to " + utcLabel(mLast.ts) + ". Each node counted once per address, as a share of " +
-        "the " + fmt(mLast.netTotal) + " " +
-        (mLast.net_basis === "recent" ? "nodes answering at the latest sample"
-                                      : "nodes the seeder rated good at the latest sample") +
-        ". The four shares sum to 100%." +
-        (marks.length
-          ? " The dashed line is " + utcLabel(marks[0].ts) + ", where the split starts " +
-            "covering every node answering rather than only the rated-good set: a share can " +
-            "step there, and that is a change of measurement, not of the network."
-          : "");
+        "the " + fmt(n.tor + n.i2p + n.ipv4 + n.ipv6) + " " +
+        (ch.useNew ? "nodes answering" : "nodes the seeder rated good") +
+        " at the latest sample. The four shares sum to 100%." +
+        basisNote(ch, "the seeder's rated-good set",
+                  "every node answering");
     }
   }
 
@@ -2395,26 +2485,25 @@ function renderHistory(raw) {
     if (!obj(r)) continue;
     const ts = numOr(r.ts, null);
     if (ts === null || ts <= 0) continue;
-    // `nodes` is the series the seed publishes for this chart. A point written before it
-    // existed falls back to the rated-good count, which is what `nodes` itself falls back
-    // to, so an old history.json still draws rather than showing an empty panel.
-    let nodes = numOr(r.nodes, null);
-    let nodesBasis = typeof r.nodes_basis === "string" ? r.nodes_basis : null;
-    if (nodes === null) {
-      const rec = numOr(r.b2b_polled_recently, null), good = numOr(r.b2b_reachable, null);
-      if (rec !== null && rec > 0) { nodes = rec; nodesBasis = nodesBasis || "recent"; }
-      else if (good !== null && good > 0) { nodes = good; nodesBasis = nodesBasis || "reachable"; }
-    }
-    if (nodes !== null && !(nodes > 0)) nodes = null;   // a gap, never a published zero
+    // The two node counts are kept SEPARATE rather than collapsed into one series here:
+    // picking between them is the chart's job, because only the chart knows whether the
+    // wider one has enough history to be worth switching to (see chooseBasis). A zero or a
+    // missing value becomes null, which draws a gap rather than a published zero.
+    const pos = v => { const n = numOr(v, null); return n !== null && n > 0 ? n : null; };
+    const reachable = pos(r.b2b_reachable);
+    let polled = pos(r.b2b_polled_recently);
+    // A point from before b2b_polled_recently existed may still carry the pre-spliced
+    // `nodes` field; it is only the polled count when the basis says so.
+    if (polled === null && r.nodes_basis === "recent") polled = pos(r.nodes);
+    if (reachable === null && polled === null) continue;   // nothing to draw on this point
 
-    const rawNet = obj(r.net);
-    let net = null, netTotal = 0;
-    if (rawNet) {
+    const netAt = key => {
+      const rawNet = obj(r[key]);
+      if (!rawNet) return null;
       const t = {};
       for (const k of ["tor", "i2p", "ipv4", "ipv6"]) t[k] = Math.max(0, numOr(rawNet[k], 0));
-      netTotal = t.tor + t.i2p + t.ipv4 + t.ipv6;
-      if (netTotal > 0) net = t;
-    }
+      return (t.tor + t.i2p + t.ipv4 + t.ipv6) > 0 ? t : null;
+    };
     const rawSt = obj(r.storage);
     let storage = null;
     if (rawSt) {
@@ -2422,8 +2511,9 @@ function renderHistory(raw) {
       for (const k of ["archival", "pruned", "other"]) t[k] = Math.max(0, numOr(rawSt[k], 0));
       if (t.archival + t.pruned + t.other > 0) storage = t;
     }
-    pts.push({ ts, nodes, nodes_basis: nodesBasis, net, netTotal,
-               net_basis: typeof r.net_basis === "string" ? r.net_basis : null, storage });
+    pts.push({ ts, reachable, polled,
+               netGood: netAt("net_good"), netRecent: netAt("net_recent"),
+               storage, crawler_change: r.crawler_change === true });
   }
   pts.sort((a, b) => a.ts - b.ts);
   HISTORY = pts.length >= 2 ? pts : null;
