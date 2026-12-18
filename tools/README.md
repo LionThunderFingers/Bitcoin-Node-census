@@ -133,3 +133,80 @@ It is not required for the publish to work -- the committed
 `/usr/local/lib/census-tools/knots-tags.default.json` is enough until Knots cuts a new
 release -- but without it a release published after this deploy would be classified as an
 unrecognised version until the fallback file is updated by hand.
+
+## Published fields added by the page restructure
+
+Everything in this section is **additive**. No existing field or file was renamed, removed
+or given a new meaning, because xbtstats.com consumes these files. Fields named `*_recent`
+are measured over the **recently-polled set** (`b2b_polled_recently`: fork nodes that
+completed a handshake inside `POLL_FRESH_SECONDS`, archival and pruned together), not over
+the seeder's narrower rated-good set that `networks`, `heights` and `heights_by_version`
+have always used. Both sets are published side by side; consumers can keep reading either.
+
+`census.jsonl` and `data.json`, from `seed-census`:
+
+| field | meaning |
+| --- | --- |
+| `networks_recent` | `{tor,i2p,ipv4,ipv6}` over the polled set. Sums to `b2b_polled_recently`. |
+| `heights_recent` | `{tip,near,day,behind}` over the polled set, same bucket boundaries and same `max_height` reference as `h_*`. Sums to `b2b_polled_recently`. |
+| `heights_by_version_recent` | the same four buckets per user agent. Each bucket sums across user agents to `heights_recent`. |
+| `uptime30d_recent` | `{p99,p90,p50,low}` over the polled set, from the dump's `%(30d)` column: at least 99%, 90 to 99, 50 to 90, under 50. Sums to `b2b_polled_recently`. |
+| `answered_recent_all` | rows of **any** chain whose `lastSuccess` is inside the same freshness window. The denominator for the page's "BLAKE2b share of what answered" tile. |
+| `answered_30d_all` | rows of any chain whose `lastSuccess` is inside 30 days. |
+
+`max_height` is deliberately **not** recomputed over the polled set. It is an existing
+published field, `seed-publish` picks the in-force policy epoch from it, and the robust-tip
+rule (median, discard more than 1008 above, highest remaining) is only robust because it
+runs over a vetted set. Pruned nodes report a real tip in the dump's `blocks` column, so
+including them in the buckets costs nothing and changing the reference would gain nothing.
+
+`data.json`, from `seed-publish`:
+
+| field | meaning |
+| --- | --- |
+| `heights_by_enforcement_recent` | `heights_by_version_recent` split into `enforcing` / `not_enforcing` by the same tag-verified classification as `heights_by_enforcement`. |
+
+`history.json` points, from `seed-publish`:
+
+| field | meaning |
+| --- | --- |
+| `b2b_polled_recently` | the polled-set count at that sample, when the sample published one. |
+| `nodes` | the series the page plots: `b2b_polled_recently`, falling back to `b2b_reachable`. |
+| `nodes_basis` | `"recent"` or `"reachable"`, so a consumer can see where the basis changed. |
+| `net` | `{tor,i2p,ipv4,ipv6}` at that sample; omitted when the sample published neither split. |
+| `net_basis` | `"recent"` (from `networks_recent`) or `"good"` (from `networks`). |
+| `storage` | `{archival,pruned,other}` at that sample; omitted when absent. Always on the polled basis -- the seeder never rates a pruned node good, so this split has never had a narrower one. |
+
+`policy-history.json` points, from `gen_policy_history.py`:
+
+| field | meaning |
+| --- | --- |
+| `buckets_recent` | the policy buckets over the polled set, from `versions_storage`; omitted when the sample has no usable storage split. |
+| `total_recent` | what `buckets_recent` sums to. |
+| `basis` | `"storage"` when `buckets_recent` is present, else `"versions"`. Always present. |
+
+`buckets` and `b2b_reachable` keep their rated-good meaning. Switching them would have
+changed a published field's meaning, which the downstream contract forbids.
+
+`releases.json` rows, from `gen_releases.py`:
+
+| field | meaning |
+| --- | --- |
+| `days_to_25`, `days_to_50`, `days_to_75` | days from `first_ts` to the first sample at which the release held that share of the population, to one decimal; `null` if it never did. Samples below the 50-node floor are not eligible. |
+| `days_to_basis` | `"storage"`, `"versions"` or `"mixed"` -- which population the thresholds were measured over. |
+
+`spam-share.json` day rows, from `gen_spam_share.py`:
+
+| field | meaning |
+| --- | --- |
+| `s2` | the version-band shares for that day over the polled set, same band order as `s`; omitted when the day has no `versions_storage`. |
+| `c2` | the node count `s2` was measured over. |
+
+`s` and `c` are unchanged and still over the rated-good set.
+
+One behaviour change worth flagging to consumers, because it is a fix rather than an
+addition: `gen_spam_share.ua_group()` now tag-verifies **every** user agent, not only those
+already in the official shape. A renamed fork such as `/OracleKnots:29.5.1/...` used to fall
+through to a bare version-token search and land inside the real `29.5.1` band; it is now
+counted in `other`, where it belongs. Historical `s` values for a band can therefore differ
+slightly from what was published before this deploy.
