@@ -1,5 +1,5 @@
 [Unit]
-Description=Fetch the bitcoinknots/bitcoin release tag names into a validated cache
+Description=Fetch the Knots release tag names (bitcoinknots + knots-dev) into a validated cache
 After=network-online.target
 Wants=network-online.target
 

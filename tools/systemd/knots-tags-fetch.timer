@@ -1,5 +1,5 @@
 [Unit]
-Description=Fetch the bitcoinknots/bitcoin release tag names hourly
+Description=Fetch the Knots release tag names (bitcoinknots + knots-dev) hourly
 
 [Timer]
 # Not ordered against seed-publish (RandomizedDelaySec drifts it); worst case a release cut
