@@ -199,7 +199,7 @@ function renderTiles(d) {
     (p90 === null ? DASH : fmt(Math.round(Math.abs(p90) < 0.5 ? 0 : p90)) + "s") + "." +
     (bands.length ? " Over longer windows: " + bands.join(", ") + "." : "") +
     " Archival nodes serve the whole chain; pruned nodes serve roughly the last 288 blocks. " +
-    "Both are counted here, and in every panel below.";
+    "Both are counted here, and in the panels below unless they say otherwise.";
 
   // 2. Readiness. Deliberately the SAME figure the activation section shows, against the
   //    same rule, so the page never puts two different readiness percentages in front of
@@ -277,15 +277,15 @@ function renderTiles(d) {
   // so in its own note: the headline must not contradict them.
   const sameEverywhere = haveRecent && obj(d.networks_recent) && obj(d.heights_recent);
   $("scopeNote").textContent = (sameEverywhere
-    ? "Every panel on this page counts the same " + fmt(recent) + " addresses: BLAKE2b nodes " +
-      "that completed a handshake with this crawler in the last 83 minutes, archival and " +
-      "pruned together. "
+    ? "Unless a panel says otherwise, the figures here count the same " + fmt(recent) +
+      " addresses: BLAKE2b nodes that completed a handshake with this crawler in the last " +
+      "83 minutes, archival and pruned together. "
     : haveRecent
     ? "The count above is the " + fmt(recent) + " BLAKE2b nodes that completed a handshake " +
       "with this crawler in the last 83 minutes, archival and pruned together. This sample " +
       "predates some of the per-panel splits over that set, so the panels that say so still " +
       "count the seeder's narrower rated-good set. "
-    : "Every panel on this page counts the same population. ") +
+    : "") +
     "It counts addresses, not machines — a node reachable on clearnet, Tor and I2P at once is " +
     "counted once per address — and a crawler only sees nodes that accept incoming " +
     "connections, so every figure here is a lower bound measured by one crawler.";
@@ -2433,7 +2433,7 @@ function renderUpgrade() {
           "against both."
         : bases.has("storage")
           ? "Shares are over the nodes answering, archival and pruned together — the same " +
-            "population as every panel above."
+            "population as the headline count."
           : "Shares are over the seeder's rated-good set, which excludes pruned nodes: this " +
             "series predates the wider split.") +
     " Samples where the crawler knew fewer than 50 nodes are not eligible, so an early " +
