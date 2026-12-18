@@ -151,7 +151,8 @@ have always used. Both sets are published side by side; consumers can keep readi
 | `heights_recent` | `{tip,near,day,behind}` over the polled set, same bucket boundaries and same `max_height` reference as `h_*`. Sums to `b2b_polled_recently`. |
 | `heights_by_version_recent` | the same four buckets per user agent. Each bucket sums across user agents to `heights_recent`. |
 | `uptime7d_recent` | `{p99,p90,p50,low}` over the polled set, from the dump's `%(7d)` column (`$7`): at least 99%, 90 to 99, 50 to 90, under 50. Sums to `b2b_polled_recently`. Not `%(30d)`: that column is depressed for the whole population at once by seeder restarts and by the rule that time before an address was first known counts as downtime, so on live data no node reaches 99% and the bands carry no signal. |
-| `answered_recent_all` | rows of **any** chain whose `lastSuccess` is inside the same freshness window. The denominator for the page's "BLAKE2b share of what answered" tile. |
+| `answered_recent_all` | rows of **any** chain whose `lastSuccess` is inside the same freshness window. Still published, but the page no longer divides by it. |
+| `answered_1d_all` | rows of any chain whose `lastSuccess` is inside 24 hours. The denominator for the page's "BLAKE2b share of what answered" tile, paired with `b2b_answered_1d` so numerator and denominator share a window. |
 | `answered_30d_all` | rows of any chain whose `lastSuccess` is inside 30 days. |
 
 `max_height` is deliberately **not** recomputed over the polled set. It is an existing
@@ -227,3 +228,15 @@ by one point on the wider basis -- a vertical cliff at the right-hand edge that 
 Tor losing eleven points of share in an hour. `nodes` / `nodes_basis` remain published as a
 convenience ("the best count available at this sample") for readers who want one number per
 point, but the page does not use them to choose a basis.
+
+### Why the share tile divides by the 24-hour band
+
+LionSeed re-checks fork nodes every 15 minutes and everything else once a day
+(`nonfork_retry_hours`, default 24). Inside 24 hours every reachable node of either kind
+has been tried once, so `b2b_answered_1d / answered_1d_all` measures the network. Inside
+the 83-minute freshness window only the fork nodes have been tried, so that ratio measures
+the crawl schedule: two dumps taken an hour apart gave 47% and 73% with the fork count
+unchanged. On the same two dumps the 24-hour ratio read **5.3% and 5.3%**.
+
+Both windows stay published. The additive-only contract means `answered_recent_all` keeps
+its name and meaning; the page simply stopped showing it.

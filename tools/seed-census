@@ -109,10 +109,18 @@ NR > 1 {
     # Deliberately OUTSIDE the isb2b() branch, and deliberately not restricted to $2 == 1:
     # "answered" is a fact about the handshake, not about the quality gate the seeder applies, and a
     # SHA256d node is never rated good by this seeder at all.
+    #
+    # The 24-hour band is the one the page divides by, and it is the only LIKE-FOR-LIKE
+    # window this seeder can offer. It re-checks fork nodes every 15 minutes and everything
+    # else once a day (nonfork_retry_hours, default 24), so inside 24 hours both kinds have
+    # been tried once and the ratio measures the network. Inside 83 minutes only the fork
+    # nodes have, and the ratio measures the crawl schedule: two dumps an hour apart gave
+    # 47% and 73% with the fork count unchanged.
     if ($3 + 0 > 0) {
         allage = ts - ($3 + 0)
         if (allage < 0) allage = 0
         if (allage < 2592000) ansall30++
+        if (allage < 86400) ansall1d++
         if (allage < 4980) ansallrec++
     }
     if (isb2b($10)) {
@@ -394,9 +402,10 @@ END {
     # additive; see the counters above for why they exist.
     printf "},\"b2b_answered_1d\":%d,\"b2b_answered_7d\":%d,\"b2b_answered_30d\":%d", ans1d+0, ans7d+0, ans30d+0
     # answered_*_all: rows of ANY chain, so the page can say what share of the nodes answering
-    # the crawler right now are BLAKE2b nodes instead of dividing by `total`, which counts
-    # every address ever handed to the crawler including the ~137k that have never answered.
-    printf ",\"answered_recent_all\":%d,\"answered_30d_all\":%d", ansallrec+0, ansall30+0
+    # the crawler are BLAKE2b nodes instead of dividing by `total`, which counts every address
+    # ever handed to the crawler including the ~154k that have never answered. Cumulative, so
+    # _1d contains _recent. The page divides by the 1d one; see the comment on the counters.
+    printf ",\"answered_recent_all\":%d,\"answered_1d_all\":%d,\"answered_30d_all\":%d", ansallrec+0, ansall1d+0, ansall30+0
     # networks_recent / heights_recent / uptime7d_recent: the three views above, over the
     # recently-polled population. Each sums to b2b_polled_recently. Emitted after every
     # existing field; `networks`, `h_*` and `heights_by_version` are untouched.
@@ -496,8 +505,12 @@ check("answer bands are monotone",
 # whole point of these two, and the headline share divides by answered_recent_all.
 check("answered_recent_all (6 fork + 1 other)", d["answered_recent_all"], 7)
 check("answered_30d_all (+ the 10000s row)", d["answered_30d_all"], 8)
+check("answered_1d_all (the 10000s row is inside a day)", d["answered_1d_all"], 8)
 check("all-chain counts are monotone",
-      d["answered_recent_all"] <= d["answered_30d_all"] <= d["total"], True)
+      d["answered_recent_all"] <= d["answered_1d_all"] <= d["answered_30d_all"]
+      <= d["total"], True)
+check("the headline ratio has a real denominator",
+      d["b2b_answered_1d"] <= d["answered_1d_all"], True)
 check("every fork answerer is an answerer",
       d["b2b_polled_recently"] <= d["answered_recent_all"]
       and d["b2b_answered_30d"] <= d["answered_30d_all"], True)
@@ -793,6 +806,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.b32.i2p:8333      1   19999
 6.0.0.7:8333      1   1999999000  100.00% 100.00% 100.00%  49.99% 100.00%   999800  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
 6.0.0.8:8333      1   1999999000  100.00% 100.00% 100.00%   0.00% 100.00%   999990  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
 cccccccccccccccccccccccccccccccccccccccccccccccccccccccd.onion:8333      1   1999990000  100.00% 100.00% 100.00% 100.00%   0.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.9:8333      0   1999800000  100.00% 100.00% 100.00% 100.00%   0.00%  1000000  00000409  70016 "/Satoshi:29.0.0/"
 FIXTURE
     run_census 2000000000 1999999999 "$tmp/dump_recent" > "$tmp/line_recent" || {
         echo "self-test: awk run failed on the recently-polled fixture" >&2; rc=1; }
@@ -848,8 +862,20 @@ for bucket in ("tip", "near", "day", "behind"):
 check("heights_by_version_recent[the only UA]",
       d["heights_by_version_recent"]["/Satoshi:29.4.2/Knots:20260508/"],
       {"tip": 6, "near": 0, "day": 1, "behind": 1})
+# Row 10 is a SHA256d node that answered 200000s (2.3 days) ago: inside the 30-day band,
+# outside the 24-hour one, and outside both fork populations. It is the only row that
+# makes answered_1d_all and answered_30d_all differ, which is what stops the 24-hour
+# denominator the headline share divides by from passing on a coincidence.
 check("answered_recent_all", d["answered_recent_all"], 8)
-check("answered_30d_all", d["answered_30d_all"], 9)
+check("answered_1d_all (row 10 is too old)", d["answered_1d_all"], 9)
+check("answered_30d_all (row 10 counts here)", d["answered_30d_all"], 10)
+check("all-chain bands are monotone",
+      d["answered_recent_all"] <= d["answered_1d_all"] <= d["answered_30d_all"]
+      <= d["total"], True)
+check("every fork answerer is an all-chain answerer",
+      d["b2b_answered_1d"] <= d["answered_1d_all"], True)
+check("row 10 is in neither fork population",
+      [d["b2b_reachable"], d["b2b_polled_recently"]], [9, 8])
 print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
 sys.exit(1 if failed else 0)
 PY

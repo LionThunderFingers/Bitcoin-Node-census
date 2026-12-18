@@ -224,37 +224,48 @@ function renderTiles(d) {
   // 3. The tip.
   $("figTip").textContent = fmtOr(d.max_height);
 
-  // 4. BLAKE2b share of everything answering the crawler right now. This replaces "nodes
-  //    crawled overall": the denominator is addresses of ANY chain that answered inside the
-  //    same window, not addresses the crawler has ever been told about. Samples published
-  //    before answered_recent_all existed hide the tile rather than fall back to the
-  //    dishonest denominator.
-  const allRecent = numOr(d.answered_recent_all, null);
+  // 4. BLAKE2b share of everything that answered the crawler in the last 24 HOURS. This
+  //    replaces "nodes crawled overall": the denominator is addresses of ANY chain that
+  //    actually answered, not addresses the crawler has ever been told about.
+  //
+  //    24 hours, and not the 83-minute window the rest of the page uses, because it is the
+  //    only LIKE-FOR-LIKE window this seeder has. It re-checks fork nodes every 15 minutes
+  //    and everything else once a day (nonfork_retry_hours), so inside 24 hours both kinds
+  //    have been tried once. Inside 83 minutes only the fork nodes have, and the ratio
+  //    measures the crawl schedule rather than the network: two dumps an hour apart gave
+  //    47% and 73% with the fork count unchanged at 1,458.
+  //
+  //    Numerator and denominator are therefore BOTH over 24 hours. A sample published
+  //    before answered_1d_all existed hides the tile rather than falling back to the
+  //    83-minute denominator or to `total`; either would be a different, worse question.
+  const all1d = numOr(d.answered_1d_all, null);
+  const b2b1d = numOr(d.b2b_answered_1d, null);
   const card = $("figShareCard");
-  const share = (haveRecent && allRecent !== null && allRecent > 0)
-    ? pctOf(recent, allRecent) : null;
+  const share = (b2b1d !== null && all1d !== null && all1d > 0 && b2b1d <= all1d)
+    ? pctOf(b2b1d, all1d) : null;
   if (share === null) {
     card.hidden = true;
   } else {
     card.hidden = false;
     $("figShare").textContent = pctStr(share);
-    $("figShareNote").textContent = fmt(recent) + " of " + fmt(allRecent) +
-      " addresses that answered within 83 minutes";
+    $("figShareNote").textContent = fmt(b2b1d) + " of " + fmt(all1d) +
+      " addresses that answered in the last 24 hours";
     const all30 = numOr(d.answered_30d_all, null);
     $("figShareWhat").textContent =
       "Both chains share port 8333, so the crawler meets SHA256d nodes too. This is the " +
-      "BLAKE2b share of the addresses that actually answered it inside the same window." +
+      "BLAKE2b share of the addresses that actually answered it. " +
+      "The window is 24 hours rather than the 83 minutes the rest of this page uses, " +
+      "because that is the window in which every reachable node of either kind has been " +
+      "tried once: this seed re-checks BLAKE2b nodes every 15 minutes and other nodes " +
+      "once a day, so a shorter window counts the first kind and misses most of the " +
+      "second, and the figure then tracks the crawler's schedule instead of the network." +
       (all30 === null ? "" : " Over 30 days: " + fmt(all30) + " addresses of either chain " +
         "answered at least once.") +
       " It is deliberately not a share of every address the crawler has ever been handed " +
       (numOr(d.total, null) === null ? "" : "(" + fmt(numOr(d.total, 0)) + ") ") +
       "— most of those have never answered at all, so that denominator would understate " +
-      "this chain by a wide margin. Read it loosely: this is a BLAKE2b seed, so it re-polls " +
-      "fork nodes far more often than the rest, and the denominator therefore depends on " +
-      "how recently the crawler happened to get round to nodes it is not looking for. " +
-      "Between two samples an hour apart this figure has read 47% and 73% with the BLAKE2b " +
-      "count unchanged. It also bootstraps from BLAKE2b seeds, so on top of that it " +
-      "overstates the BLAKE2b share of the whole Bitcoin network.";
+      "this chain by a wide margin. The crawler also bootstraps from BLAKE2b seeds, so " +
+      "even this figure overstates the BLAKE2b share of the whole Bitcoin network.";
   }
 
   // The one scope note, stated once, beside the count it is about.
