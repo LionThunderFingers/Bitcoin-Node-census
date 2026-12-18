@@ -80,12 +80,17 @@ BEGIN {
     for (ci = 1; ci < 32; ci++) ctrl = ctrl sprintf("%c", ci)
     ctrl = ctrl sprintf("%c", 127) "]"
 }
-# The 30-day uptime column, $8, as a number. The seeder writes it as "93.35%", so the
-# trailing sign is dropped from a COPY of the field rather than from $8 itself: sub() on a
+# The 7-day uptime column, $7, as a number. The seeder writes it as "93.35%", so the
+# trailing sign is dropped from a COPY of the field rather than from $7 itself: sub() on a
 # field rebuilds $0 and renumbers nothing here, but mutating a column other code reads is
 # how a later edit quietly breaks a different counter. An empty or non-numeric cell reads
 # as 0, which lands in the lowest band -- the honest place for "no uptime record".
-function pct30(s,   v) {
+#
+# %(7d) and not %(30d): the 30-day column is depressed for the whole population at once
+# (a seeder restart, plus the rule that time before an address was first known counts as
+# downtime), so on live data NOTHING reaches 99% and the bands carry no signal. Over 7
+# days the same population spreads out properly.
+function pct_up(s,   v) {
     v = s
     sub(/%$/, "", v)
     return v + 0
@@ -207,7 +212,7 @@ NR > 1 {
                 #
                 # Every counter below is incremented in the SAME branch as recent++, over the
                 # identical rows, so INVARIANT: networks_recent, heights_recent and
-                # uptime30d_recent each sum to b2b_polled_recently, and
+                # uptime7d_recent each sum to b2b_polled_recently, and
                 # heights_by_version_recent sums to heights_recent bucket by bucket.
                 netr[nettype($1)]++
                 # Height of a recently-polled node. Bucketed in END against the SAME maxh the
@@ -220,14 +225,14 @@ NR > 1 {
                 # 288), so including them here measures agreement, not pruning depth.
                 hr[n_hr++] = $9 + 0
                 hrua[n_hr - 1] = ua
-                # 30-day uptime band. LionSeed counts the time before a node was first known
+                # 7-day uptime band. LionSeed counts the time before a node was first known
                 # as downtime (lionseed commit 0e5d17d), so a node the crawler met yesterday
-                # reads near 0% however reliable it is. The page says so in the caption; it is
+                # reads low however reliable it is. The page says so in the caption; it is
                 # not corrected for here, because the published column is what it is.
-                up30 = pct30($8)
-                if (up30 >= 99) upa++
-                else if (up30 >= 90) upb++
-                else if (up30 >= 50) upc++
+                upv = pct_up($7)
+                if (upv >= 99) upa++
+                else if (upv >= 90) upb++
+                else if (upv >= 50) upc++
                 else upd++
             }
         }
@@ -392,14 +397,14 @@ END {
     # the crawler right now are BLAKE2b nodes instead of dividing by `total`, which counts
     # every address ever handed to the crawler including the ~137k that have never answered.
     printf ",\"answered_recent_all\":%d,\"answered_30d_all\":%d", ansallrec+0, ansall30+0
-    # networks_recent / heights_recent / uptime30d_recent: the three views above, over the
+    # networks_recent / heights_recent / uptime7d_recent: the three views above, over the
     # recently-polled population. Each sums to b2b_polled_recently. Emitted after every
     # existing field; `networks`, `h_*` and `heights_by_version` are untouched.
     printf ",\"networks_recent\":{\"ipv4\":%d,\"ipv6\":%d,\"tor\":%d,\"i2p\":%d}", netr["ipv4"]+0, netr["ipv6"]+0, netr["tor"]+0, netr["i2p"]+0
     printf ",\"heights_recent\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", rtip+0, rnear+0, rday+0, rbehind+0
-    # Bands of the dump %(30d) column: 99% and up, 90 to 99, 50 to 90, under 50. Exclusive and
+    # Bands of the dump %(7d) column: 99% and up, 90 to 99, 50 to 90, under 50. Exclusive and
     # exhaustive, so they sum to b2b_polled_recently.
-    printf ",\"uptime30d_recent\":{\"p99\":%d,\"p90\":%d,\"p50\":%d,\"low\":%d}", upa+0, upb+0, upc+0, upd+0
+    printf ",\"uptime7d_recent\":{\"p99\":%d,\"p90\":%d,\"p50\":%d,\"low\":%d}", upa+0, upb+0, upc+0, upd+0
     # heights_by_version_recent: the height buckets PER USER AGENT over that same population,
     # the recently-polled twin of heights_by_version. Iterating hr_seen[] gives one entry per
     # user agent with explicit zeros, so the bucket-by-bucket sum invariant stays exact.
@@ -498,17 +503,17 @@ check("every fork answerer is an answerer",
       and d["b2b_answered_30d"] <= d["answered_30d_all"], True)
 
 # --- the three recently-polled views, each summing to b2b_polled_recently ---------------
-nr, hrr, up = d["networks_recent"], d["heights_recent"], d["uptime30d_recent"]
+nr, hrr, up = d["networks_recent"], d["heights_recent"], d["uptime7d_recent"]
 check("sum(networks_recent) == polled_recently", sum(nr.values()), d["b2b_polled_recently"])
 check("sum(heights_recent) == polled_recently", sum(hrr.values()), d["b2b_polled_recently"])
-check("sum(uptime30d_recent) == polled_recently", sum(up.values()), d["b2b_polled_recently"])
+check("sum(uptime7d_recent) == polled_recently", sum(up.values()), d["b2b_polled_recently"])
 # Every fixture row is IPv4, so the split is trivially one bucket -- the point here is the
 # sum, not the classification (the network fixture below exercises tor/i2p/ipv6).
 check("networks_recent is all IPv4", nr, {"ipv4": 6, "ipv6": 0, "tor": 0, "i2p": 0})
 # maxh is 100 (the rated-good tip). Heights of the six recently-polled rows are
 # 100,100,99,99,99,94, so distances are 0,0,1,1,1,6: two at the tip, four within 6.
 check("heights_recent", hrr, {"tip": 2, "near": 4, "day": 0, "behind": 0})
-check("uptime30d_recent (all 100%)", up, {"p99": 6, "p90": 0, "p50": 0, "low": 0})
+check("uptime7d_recent (all 100%)", up, {"p99": 6, "p90": 0, "p50": 0, "low": 0})
 # The per-UA twin, bucket by bucket. A pruned-only user agent (B) appears here, exactly as
 # it does in versions_storage and exactly as it does NOT in heights_by_version.
 hbvr = d["heights_by_version_recent"]
@@ -779,15 +784,15 @@ PY
     echo "--- recently-polled networks, heights and uptime ---"
     cat > "$tmp/dump_recent" <<'FIXTURE'
 # address  good  lastSuccess  %(2h)  %(8h)  %(1d)  %(7d)  %(30d)  blocks  svcs  version
-6.0.0.1:8333      1   1999999000  100.00% 100.00% 100.00% 100.00% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-[2001:db8::1]:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  99.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad.onion:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  98.99%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.b32.i2p:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  90.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-6.0.0.5:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  89.99%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-6.0.0.6:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  50.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-6.0.0.7:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  49.99%   999800  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-6.0.0.8:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%   0.00%   999990  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
-cccccccccccccccccccccccccccccccccccccccccccccccccccccccd.onion:8333      1   1999990000  100.00% 100.00% 100.00% 100.00% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.1:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%   0.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+[2001:db8::1]:8333      1   1999999000  100.00% 100.00% 100.00%  99.00%   0.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad.onion:8333      1   1999999000  100.00% 100.00% 100.00%  98.99% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.b32.i2p:8333      1   1999999000  100.00% 100.00% 100.00%  90.00%   0.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.5:8333      1   1999999000  100.00% 100.00% 100.00%  89.99% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.6:8333      1   1999999000  100.00% 100.00% 100.00%  50.00% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.7:8333      1   1999999000  100.00% 100.00% 100.00%  49.99% 100.00%   999800  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.8:8333      1   1999999000  100.00% 100.00% 100.00%   0.00% 100.00%   999990  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccd.onion:8333      1   1999990000  100.00% 100.00% 100.00% 100.00%   0.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
 FIXTURE
     run_census 2000000000 1999999999 "$tmp/dump_recent" > "$tmp/line_recent" || {
         echo "self-test: awk run failed on the recently-polled fixture" >&2; rc=1; }
@@ -817,12 +822,14 @@ check("networks_recent (stale onion dropped)", d["networks_recent"],
 check("sum(networks) == b2b_reachable", sum(d["networks"].values()), d["b2b_reachable"])
 check("sum(networks_recent) == polled_recently",
       sum(d["networks_recent"].values()), d["b2b_polled_recently"])
-# Both boundaries of every uptime band: 99.00 is p99, 98.99 is p90; 90.00 is p90, 89.99 is
-# p50; 50.00 is p50, 49.99 is low. A 0.00% node is in "low", not dropped.
-check("uptime30d_recent bands", d["uptime30d_recent"],
+# Both boundaries of every uptime band, read off %(7d) ($7): 99.00 is p99, 98.99 is p90;
+# 90.00 is p90, 89.99 is p50; 50.00 is p50, 49.99 is low. A 0.00% node is in "low", not
+# dropped. The %(30d) column ($8) holds the INVERSE of each row's band, so reading the
+# wrong column gives {p99: 4, p90: 0, p50: 0, low: 4} and this check fails loudly.
+check("uptime7d_recent bands", d["uptime7d_recent"],
       {"p99": 2, "p90": 2, "p50": 2, "low": 2})
-check("sum(uptime30d_recent) == polled_recently",
-      sum(d["uptime30d_recent"].values()), d["b2b_polled_recently"])
+check("sum(uptime7d_recent) == polled_recently",
+      sum(d["uptime7d_recent"].values()), d["b2b_polled_recently"])
 # maxh is 1000000. Rows 7 and 8 sit 200 and 10 blocks back.
 check("max_height", d["max_height"], 1000000)
 check("heights_recent", d["heights_recent"],
