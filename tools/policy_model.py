@@ -98,7 +98,8 @@ def ua_tuple(ua):
 
 def tags_from_names(names):
     """frozenset of normalised tuples from an iterable of tag names, silently dropping
-    anything that is not a release tag."""
+    anything that is not a release tag. A plain frozenset carries no first-seen times, so
+    every tag in it is trusted for all history (see KnownTags)."""
     out = set()
     for n in names or ():
         t = tag_tuple(n)
@@ -107,19 +108,98 @@ def tags_from_names(names):
     return frozenset(out)
 
 
-def _read_tags_file(path):
-    """The valid tag names in one {"fetched":..,"tags":[..]} file, or [] for a file that is
-    missing, unreadable, not JSON, or not that shape. Never raises: a broken cache must fall
-    back to the committed list, not take the publish down."""
+# --- when a tag appeared -----------------------------------------------------------
+# A tag NAME existing is not enough on its own. Knots keeps one knots date across a whole
+# point series (29.5, 29.5.1 are both knots20260508), so a fork that broadcasts
+# /Satoshi:29.5.2/Knots:20260508/ today would match a real v29.5.2.knots20260508 the day it
+# is tagged -- and because every history file is rebuilt from the whole census.jsonl each
+# hour, the fork's ENTIRE past would then retroactively verify: a 29.5.2 release row starting
+# weeks before 29.5.2 existed, and the fork counted as enforcing back then.
+#
+# So each tag carries the unix time this census first saw it (knots-tags-fetch records it in
+# the cache's additive "first_seen" map). A user agent verifies AT TIME ts only when ts is at
+# or after its tag's first_seen. 0 means "trusted for all history": every tag that was
+# already in the cache when first_seen was introduced, and every tag in the committed
+# fallback list, is historic and gets 0.
+class KnownTags(frozenset):
+    """A frozenset of normalised tag tuples, exactly as before (so `t in tags` and every
+    existing caller keep working), plus `first_seen`: {tuple: unix seconds}. A tuple with no
+    entry, or a plain frozenset with no attribute at all, is treated as 0."""
+    first_seen = {}
+
+    def __new__(cls, first_seen):
+        obj = super().__new__(cls, first_seen.keys())
+        obj.first_seen = dict(first_seen)
+        return obj
+
+
+def tags_from_first_seen(name_ts):
+    """KnownTags from {tag name: first_seen}. Names that are not release tags are dropped;
+    two names for one tuple (none exist today) keep the EARLIER time."""
+    out = {}
+    for n, ts in (name_ts or {}).items():
+        t = tag_tuple(n)
+        if t is not None and (t not in out or ts < out[t]):
+            out[t] = ts
+    return KnownTags(out)
+
+
+def _valid_ts(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _read_tags_file_first_seen(path):
+    """{valid tag name: first_seen} for one {"fetched":..,"tags":[..],"first_seen":{..}}
+    file, or {} for a file that is missing, unreadable, not JSON, or not that shape. Never
+    raises: a broken cache must fall back to the committed list, not take the publish down.
+
+    first_seen per name:
+      - the file has no "first_seen" key at all (a cache written before it existed, or the
+        committed fallback) -> 0 for every name: historic, trusted for all history, which is
+        exactly how such a file was read before;
+      - the map is there and holds a valid int >= 0 for the name -> that value;
+      - the map is there but has no valid entry for the name (a hand edit; the fetcher always
+        writes a complete map) -> the file's "fetched" time if valid, else 0. The tag was in
+        the cache by then at the latest, and assuming later rather than earlier is the
+        direction that cannot backdate a release.
+    """
     try:
         with open(path, "rb") as f:
             raw = f.read(1 << 20)
         d = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return []
+        return {}
     if not isinstance(d, dict) or not isinstance(d.get("tags"), list):
-        return []
-    return [n for n in d["tags"] if isinstance(n, str) and KNOTS_TAG_NAME.match(n)]
+        return {}
+    names = [n for n in d["tags"] if isinstance(n, str) and KNOTS_TAG_NAME.match(n)]
+    if "first_seen" not in d:
+        return {n: 0 for n in names}
+    fs = d["first_seen"] if isinstance(d["first_seen"], dict) else {}
+    fallback = d.get("fetched") if _valid_ts(d.get("fetched")) else 0
+    return {n: (fs[n] if _valid_ts(fs.get(n)) else fallback) for n in names}
+
+
+def _read_tags_file(path):
+    """The valid tag names in one tags file, or [] (see _read_tags_file_first_seen)."""
+    return list(_read_tags_file_first_seen(path))
+
+
+def load_known_tag_first_seen(path=None, default_path=None):
+    """{tag name: first_seen} over the fetched cache and the committed fallback: the union of
+    the names, each with the MINIMUM first_seen any source gives it (the fallback always gives
+    0). Same location rules and the same fail-closed SystemExit as load_known_tag_names."""
+    cache = path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT
+    out = dict(_read_tags_file_first_seen(cache))
+    for n, ts in _read_tags_file_first_seen(default_path or DEFAULT_TAGS_FILE).items():
+        if n not in out or ts < out[n]:
+            out[n] = ts
+    if not out:
+        raise SystemExit(
+            "no Knots release tags available: neither the cache (%s) nor the committed "
+            "fallback (%s) holds a usable tag list, so no user agent could be verified as "
+            "an official release. Refusing to classify rather than trusting the shape."
+            % (cache, default_path or DEFAULT_TAGS_FILE))
+    return out
 
 
 def load_known_tag_names(path=None, default_path=None):
@@ -131,47 +211,53 @@ def load_known_tag_names(path=None, default_path=None):
     alternative, treating every official-shaped string as a release, is the bug this
     function exists to fix.
     """
-    cache = path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT
-    names = set(_read_tags_file(cache))
-    names.update(_read_tags_file(default_path or DEFAULT_TAGS_FILE))
-    if not names:
-        raise SystemExit(
-            "no Knots release tags available: neither the cache (%s) nor the committed "
-            "fallback (%s) holds a usable tag list, so no user agent could be verified as "
-            "an official release. Refusing to classify rather than trusting the shape."
-            % (cache, default_path or DEFAULT_TAGS_FILE))
-    return sorted(names)
+    return sorted(load_known_tag_first_seen(path, default_path))
 
 
 def load_known_tags(path=None, default_path=None):
-    """The same list as normalised tuples, memoized per (cache, fallback) pair so the
-    generators do not re-read the files once per user agent."""
+    """The same list as normalised tuples (a KnownTags, carrying first_seen), memoized per
+    (cache, fallback) pair so the generators do not re-read the files once per user agent."""
     key = (path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT,
            default_path or DEFAULT_TAGS_FILE)
     if key not in _TAG_CACHE:
-        _TAG_CACHE[key] = tags_from_names(load_known_tag_names(path, default_path))
+        _TAG_CACHE[key] = tags_from_first_seen(load_known_tag_first_seen(path, default_path))
     return _TAG_CACHE[key]
 
 
-def is_verified_knots(ua, tags=None):
-    """True when `ua` is in the official release shape AND its (version, knots date, rc)
-    matches a real Knots tag. `tags` is a set of normalised tuples (load_known_tags());
-    None loads the deployed list."""
+def knots_first_seen(ua, tags=None):
+    """None when `ua` is not a verified official build at all; else the first_seen of its
+    tag (0 = trusted for all history). Lets a caller that scores one user agent across many
+    samples do the tag lookup once."""
     t = ua_tuple(ua)
     if t is None:
-        return False
-    return t in (load_known_tags() if tags is None else tags)
+        return None
+    if tags is None:
+        tags = load_known_tags()
+    if t not in tags:
+        return None
+    return getattr(tags, "first_seen", {}).get(t, 0)
 
 
-def classify_enforcing(ua, min_version, tags=None):
+def is_verified_knots(ua, tags=None, ts=None):
+    """True when `ua` is in the official release shape AND its (version, knots date, rc)
+    matches a real Knots tag -- and, when `ts` (the sample's unix time) is given, that tag
+    had already been seen by then. `tags` is a set of normalised tuples (load_known_tags());
+    None loads the deployed list. ts=None checks existence only, the old behaviour: right for
+    "is this a release at all", wrong for scoring a historic sample."""
+    fs = knots_first_seen(ua, tags)
+    return fs is not None and (ts is None or ts >= fs)
+
+
+def classify_enforcing(ua, min_version, tags=None, ts=None):
     """Official Knots build at or above min_version. An official-SHAPED user agent that
-    matches no release tag is NOT enforcing, however high the version number it claims."""
+    matches no release tag is NOT enforcing, however high the version number it claims, and
+    nor is one whose tag first appeared after the sample time `ts` (when given)."""
     if not isinstance(ua, str):
         return False
     m = _OFFICIAL_KNOTS_UA.match(ua)
     if not m or not _version_tuple(m.group("ver")) >= min_version:
         return False
-    return is_verified_knots(ua, tags)
+    return is_verified_knots(ua, tags, ts)
 
 
 def canonicalize(ua):
@@ -262,15 +348,16 @@ def parse_policies(text):
     return out
 
 
-def policy_bucket(ua, policies, tags=None):
+def policy_bucket(ua, policies, tags=None, ts=None):
     """The id of the highest-activation policy whose enforcing_min_version this node's
     software satisfies, else 'pre'. Exclusive: a node is counted in exactly one bucket.
-    An unverified official-shaped user agent falls to 'pre' like any other fork.
+    An unverified official-shaped user agent falls to 'pre' like any other fork, and so does
+    one whose tag first appeared after the sample time `ts` (when given).
     """
     if tags is None:
         tags = load_known_tags()
     for p in sorted(policies, key=lambda x: x["activation"], reverse=True):
-        if classify_enforcing(ua, p["min_version"], tags):
+        if classify_enforcing(ua, p["min_version"], tags, ts):
             return p["id"]
     return "pre"
 
@@ -352,15 +439,15 @@ def policy_summary(policy):
     return {"id": policy["id"], "name": policy["name"], "short": policy["short"]}
 
 
-def enforcing_versions(uas, min_version, tags=None):
-    """Every user agent in uas that classifies as enforcing at min_version, sorted for a
-    stable diff between runs."""
+def enforcing_versions(uas, min_version, tags=None, ts=None):
+    """Every user agent in uas that classifies as enforcing at min_version (at sample time
+    `ts`, when given), sorted for a stable diff between runs."""
     if tags is None:
         tags = load_known_tags()
-    return sorted(ua for ua in uas if classify_enforcing(ua, min_version, tags))
+    return sorted(ua for ua in uas if classify_enforcing(ua, min_version, tags, ts))
 
 
-def next_policy_block(policies, max_height, uas, tags=None):
+def next_policy_block(policies, max_height, uas, tags=None, ts=None):
     """data.json's next_policy: the epoch that has not activated yet at max_height, with
     the readiness list scored against ITS minimum version over the same user agents the
     sample publishes. None once the last epoch has activated.
@@ -376,7 +463,7 @@ def next_policy_block(policies, max_height, uas, tags=None):
     out.update({
         "activation": p["activation"],
         "end": p["end"],
-        "enforcing_versions": enforcing_versions(uas, p["min_version"], tags),
+        "enforcing_versions": enforcing_versions(uas, p["min_version"], tags, ts),
     })
     if p.get("end_time") is not None:
         out["end_time"] = p["end_time"]
@@ -610,6 +697,45 @@ def _run_self_test():
     check("enforcing: below the minimum, real tag",
           classify_enforcing("/Satoshi:29.4.1/Knots:20260508/", _m442, TAGS), False)
 
+    # --- verification is time-aware (first_seen) -----------------------------------
+    # THE hole: a fork already broadcasts /Satoshi:29.5.2/Knots:20260508/. When a real
+    # v29.5.2.knots20260508 is tagged at T, only samples at or after T may verify; the fork's
+    # earlier history must stay unrecognised. rc tags behave the same.
+    _T = 1_800_000_000
+    TT = tags_from_first_seen({"v29.4.2.knots20260508": 0, "v29.5.1.knots20260508": 0,
+                               "v29.5.2.knots20260508": _T,
+                               "v29.5.3.knots20260508rc1": _T})
+    _F = "/Satoshi:29.5.2/Knots:20260508/"
+    _R = "/Satoshi:29.5.3/Knots:20260508rc1/"
+    check("first_seen: KnownTags still answers `in`", tag_tuple("v29.5.2.knots20260508") in TT, True)
+    check("first_seen: no ts -> existence only", is_verified_knots(_F, TT), True)
+    check("first_seen: before T -> NOT verified", is_verified_knots(_F, TT, _T - 1), False)
+    check("first_seen: at T -> verified", is_verified_knots(_F, TT, _T), True)
+    check("first_seen: after T -> verified", is_verified_knots(_F, TT, _T + 3600), True)
+    check("first_seen: Plumb wrapper before T -> NOT verified",
+          is_verified_knots(_F[:-1] + "/Plumb:18/", TT, _T - 1), False)
+    check("first_seen: rc before T -> NOT verified", is_verified_knots(_R, TT, _T - 1), False)
+    check("first_seen: rc at T -> verified", is_verified_knots(_R, TT, _T), True)
+    check("first_seen: historic tag (0) verified at any ts",
+          is_verified_knots("/Satoshi:29.5.1/Knots:20260508/", TT, 1), True)
+    check("first_seen: enforcing before T -> no", classify_enforcing(_F, _m442, TT, _T - 1), False)
+    check("first_seen: enforcing at T -> yes", classify_enforcing(_F, _m442, TT, _T), True)
+    check("first_seen: bucket before T -> pre", policy_bucket(_F, POL, TT, _T - 1), "pre")
+    check("first_seen: bucket at T -> m180", policy_bucket(_F, POL, TT, _T), "m180")
+    check("first_seen: enforcing list before T",
+          enforcing_versions([_F, "/Satoshi:29.4.2/Knots:20260508/"], _m442, TT, _T - 1),
+          ["/Satoshi:29.4.2/Knots:20260508/"])
+    check("first_seen: next block before T leaves the fork out",
+          next_policy_block(POL, 973440, [_F], TT, _T - 1)["enforcing_versions"], [])
+    check("first_seen: knots_first_seen", knots_first_seen(_F, TT), _T)
+    check("first_seen: knots_first_seen of a fork", knots_first_seen("/OracleKnots:1/", TT), None)
+    check("first_seen: plain frozenset is trusted for all history",
+          is_verified_knots("/Satoshi:29.4.2/Knots:20260508/", TAGS, 1), True)
+    check("first_seen: two names for one tuple keep the earlier time",
+          tags_from_first_seen({"v29.5.knots20260508": 50,
+                                "v29.5.0.knots20260508": 7}).first_seen,
+          {(29, 5, 0, "20260508", None): 7})
+
     # --- loading the deployed list ----------------------------------------------------
     import tempfile as _tf
 
@@ -642,6 +768,31 @@ def _run_self_test():
                       lambda: load_known_tag_names(_cache, _fb))
         _tagfile(_fb, [])
         expect_raises("empty tag list fails closed", lambda: load_known_tag_names(_cache, _fb))
+        # first_seen loading: a file without the map is historic (0 for every name); a map
+        # value is taken as is; the fallback list always contributes 0 and the MIN wins; a
+        # name missing from a present map gets the file's `fetched`, never something earlier.
+        _tagfile(_fb, ["v29.4.2.knots20260508"])
+        _tagfile(_cache, ["v29.4.2.knots20260508", "v29.5.1.knots20260508"])
+        check("legacy cache (no first_seen) -> all 0", load_known_tag_first_seen(_cache, _fb),
+              {"v29.4.2.knots20260508": 0, "v29.5.1.knots20260508": 0})
+        _tagfile(_cache, ["v29.4.2.knots20260508", "v29.5.1.knots20260508",
+                          "v29.5.2.knots20260508", "v29.6.knots20270101"],
+                 {"fetched": 900, "first_seen": {"v29.4.2.knots20260508": 500,
+                                                 "v29.5.1.knots20260508": 0,
+                                                 "v29.5.2.knots20260508": 777,
+                                                 "v29.6.knots20270101": True}})
+        check("first_seen read, fallback's 0 wins the min, bad entry -> fetched",
+              load_known_tag_first_seen(_cache, _fb),
+              {"v29.4.2.knots20260508": 0, "v29.5.1.knots20260508": 0,
+               "v29.5.2.knots20260508": 777, "v29.6.knots20270101": 900})
+        check("names unchanged by first_seen", load_known_tag_names(_cache, _fb),
+              ["v29.4.2.knots20260508", "v29.5.1.knots20260508",
+               "v29.5.2.knots20260508", "v29.6.knots20270101"])
+        _kt = load_known_tags(_cache, _fb)
+        check("load_known_tags carries first_seen",
+              is_verified_knots("/Satoshi:29.5.2/Knots:20260508/", _kt, 776), False)
+        check("...and verifies from that time on",
+              is_verified_knots("/Satoshi:29.5.2/Knots:20260508/", _kt, 777), True)
     finally:
         import shutil as _sh
         _sh.rmtree(_d)

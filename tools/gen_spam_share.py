@@ -294,10 +294,12 @@ def _as_int(v):
         return 0
 
 
-def census_samples(lines):
+def census_samples(lines, day_ts=None):
     """({UTC day number: {user agent: count}}, ts of the first valid sample or None). Each day
     keeps its last valid sample. A sample is valid when ts > 0, b2b_reachable > 0 and the
-    version counts sum to it (torn samples are skipped)."""
+    version counts sum to it (torn samples are skipped). When `day_ts` is a dict it is filled
+    with {UTC day number: ts of the sample that day's counts come from}, so each day can be
+    verified at the time it was actually measured (tag first_seen)."""
     samples = []
     for line in lines:
         line = line.strip()
@@ -325,10 +327,12 @@ def census_samples(lines):
     out = {}
     for ts, vs in samples:
         out[ts // _DAY] = vs
+        if day_ts is not None:
+            day_ts[ts // _DAY] = ts
     return out, (samples[0][0] if samples else None)
 
 
-def census_storage_samples(lines):
+def census_storage_samples(lines, day_ts=None):
     """The same thing over the RECENTLY-POLLED population: ({UTC day: {user agent: count}},
     ts of the first such sample or None), from versions_storage rather than versions.
 
@@ -336,6 +340,7 @@ def census_storage_samples(lines):
     where the sample publishes the storage_* aggregates or b2b_polled_recently, the per-user-
     agent split has to agree with them. A sample that fails is skipped on this basis only;
     its rated-good counts are unaffected, because census_samples reads them independently.
+    `day_ts` works as in census_samples.
     """
     samples = []
     for line in lines:
@@ -374,10 +379,12 @@ def census_storage_samples(lines):
     out = {}
     for ts, vs in samples:
         out[ts // _DAY] = vs
+        if day_ts is not None:
+            day_ts[ts // _DAY] = ts
     return out, (samples[0][0] if samples else None)
 
 
-def ua_group(ua, tags=None):
+def ua_group(ua, tags=None, ts=None):
     """"Plumb" (anywhere in the user agent), else the version of a VERIFIED official Knots
     build, else None. None folds into "other" in build().
 
@@ -396,10 +403,15 @@ def ua_group(ua, tags=None):
     Plumb is still decided first, and deliberately so: a Plumb wrapper is identified by its
     own token rather than by a release claim, and lumping Plumb nodes into "other" would lose
     the one band the panel has for them.
+
+    `ts` is the time of the sample being grouped. A user agent whose tag first appeared AFTER
+    it (policy_model.KnownTags.first_seen) is not that release yet and folds into "other":
+    a fork wearing /Satoshi:29.5.2/Knots:20260508/ for weeks before a real 29.5.2 was tagged
+    must not grow a 29.5.2 band back to the day it appeared. None checks existence only.
     """
     if _PLUMB.search(ua):
         return "Plumb"
-    if not is_verified_knots(ua, load_known_tags() if tags is None else tags):
+    if not is_verified_knots(ua, load_known_tags() if tags is None else tags, ts):
         return None
     m = _UA_VERSION.search(ua)
     return m.group(1) if m else None
@@ -459,7 +471,10 @@ def release_markers(releases, first_ts, tags=None):
         m = _FINAL_UA.fullmatch(ua) if isinstance(ua, str) else None
         if not m or not _is_int(ts) or ts <= 0:
             continue
-        if not is_verified_knots(ua, tags):
+        # ...and verified AT its first sighting: a row dated before its tag's first_seen
+        # (only possible in a releases.json written by an older publisher) is skipped rather
+        # than allowed to start an era before the release existed.
+        if not is_verified_knots(ua, tags, ts):
             continue
         if first_ts is not None and ts <= first_ts + 3600:
             continue
@@ -513,26 +528,30 @@ def build(cache_dir, census_lines, releases=None, tags=None):
     first, last = min(byday), max(byday)
     out["first_partial"] = min(b["time"] for b in byday[first]) % _DAY > 3600
     census_lines = list(census_lines)
-    samples, first_ts = census_samples(census_lines)
+    # Each day is scored at the time of the sample its counts come from (the day's last valid
+    # sample), not at the day's start: the exact time is known, so there is nothing to round.
+    # A day whose sample predates a tag's first_seen counts that user agent as "other".
+    day_ts, day_ts_r = {}, {}
+    samples, first_ts = census_samples(census_lines, day_ts)
     # The same grouping over the recently-polled population (archival AND pruned), which is
     # what every other panel on the page counts. Additive: `s`/`c` keep their rated-good
     # meaning for existing readers of this file and `s2`/`c2` carry the wider basis, so
     # nothing that already reads spam-share.json sees a number change under it.
-    samples_r, _ = census_storage_samples(census_lines)
+    samples_r, _ = census_storage_samples(census_lines, day_ts_r)
 
-    def _group(day_samples):
+    def _group(day_samples, when):
         out = {}
         for d in range(first, last + 1):
             if d in day_samples:
                 c = {}
                 for ua, n in day_samples[d].items():
-                    g = ua_group(ua, tags)
+                    g = ua_group(ua, tags, when[d])
                     c[g] = c.get(g, 0) + n
                 out[d] = c
         return out
 
-    day_counts = _group(samples)        # census day -> {version group or None: nodes}
-    day_counts_r = _group(samples_r)
+    day_counts = _group(samples, day_ts)        # census day -> {version group or None: nodes}
+    day_counts_r = _group(samples_r, day_ts_r)
     marks = release_markers(releases, first_ts, tags)
     for m in marks:
         m["day"] = m["ts"] // _DAY
@@ -799,6 +818,51 @@ def _run_self_test():
                   [r.get("c") for r in outf["days"]][5], 3)
             check("fake release: day shares still sum to 100",
                   all(abs(sum(s) - 100.0) < 1e-9 for s in fv.values() if s), True)
+            # ---- the same fork, and then a REAL v29.5.2.knots20260508 is tagged ---------
+            # The fork broadcasts on day 20001 and day 20005; the tag first appears at T, the
+            # START of day 20005. Each day is scored at its own sample's ts, so day 20001
+            # (before T) keeps the fork in "other" and only day 20005 gives it a 29.5.2
+            # share. A releases.json row dated before T (an older publisher) makes no marker;
+            # one dated at/after T does. rc tags go through the same gate (ua_group checks).
+            from policy_model import tags_from_first_seen
+            T = D0 + 5 * _DAY
+            TT = tags_from_first_seen(dict(
+                {n: 0 for n in ("v29.1.knots20260508", "v29.4.1.knots20260508",
+                                "v29.5.knots20260508", "v29.5.knots20260601",
+                                "v29.5.1.knots20260508", "v29.5.1.knots20260508rc1",
+                                "v29.6.knots20260508")},
+                **{"v29.5.2.knots20260508": T, "v29.5.3.knots20260508rc1": T}))
+            check("ua_group: 29.5.2 before T -> other", ua_group(FAKE, TT, T - 1), None)
+            check("ua_group: 29.5.2 at T -> 29.5.2", ua_group(FAKE, TT, T), "29.5.2")
+            check("ua_group: rc before T -> other",
+                  ua_group("/Satoshi:29.5.3/Knots:20260508rc1/", TT, T - 1), None)
+            check("ua_group: rc at T -> its version",
+                  ua_group("/Satoshi:29.5.3/Knots:20260508rc1/", TT, T), "29.5.3")
+            cen_t = list(cen_f)
+            cen_t[1] = line(D0 + _DAY + 99, {U["x0"]: 50, U["x1"]: 30, U["pl"]: 10,
+                                              U["old"]: 1, FAKE: 9})
+            outt = build(d, cen_t, rel + [{"ua": FAKE, "first_ts": D0 + _DAY + 99}], TT)
+            tv = {r["d"]: r.get("s") for r in outt["days"]}
+            check("tagged later: 29.5.2 band exists (day 20005 counts)",
+                  "29.5.2" in outt["groups"], True)
+            _i = outt["groups"].index("29.5.2")
+            check("tagged later: day 20001 (before T) has NO 29.5.2 share",
+                  tv[_iso(20001)][_i], 0.0)
+            check("tagged later: day 20005 (after T) has it", tv[_iso(20005)][_i], 33.3)
+            check("tagged later: a row dated before T makes no marker",
+                  [m["v"] for m in outt["releases"]].count("29.5.2"), 0)
+            outt2 = build(d, cen_t, rel + [{"ua": FAKE, "first_ts": T + 1}], TT)
+            check("tagged later: a row dated after T makes its marker on day 20005",
+                  [m for m in outt2["releases"] if m["v"] == "29.5.2"],
+                  [{"v": "29.5.2", "d": _iso(20005)}])
+            # contrast: existence-only tags give the fork a share on day 20001 too
+            outo = build(d, cen_t, rel, tags_from_names(list(
+                "v29.1.knots20260508 v29.4.1.knots20260508 v29.5.knots20260508 "
+                "v29.5.knots20260601 v29.5.1.knots20260508 v29.5.1.knots20260508rc1 "
+                "v29.6.knots20260508 v29.5.2.knots20260508".split())))
+            check("contrast: without first_seen day 20001 shows 29.5.2",
+                  {r["d"]: r.get("s") for r in outo["days"]}[_iso(20001)]
+                  [outo["groups"].index("29.5.2")] > 0, True)
             # missing block day inside the range stays a gap, not a zero
             write_batch(d, 0, [b for b in bl if b["time"] // _DAY != 20003], lo=0, hi=999)
             gap = [r for r in build(d, cen, rel, TAGS)["days"] if r["d"] == _iso(20003)][0]

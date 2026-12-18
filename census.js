@@ -88,6 +88,13 @@ let POLICY_LIST = null;          // policies.json, verbatim
 // official-shaped build -- exactly how this page behaved before the file existed. A failed
 // fetch must not silently reclassify the whole network.
 let KNOTS_TAGS = null;           // Set of normalised release keys, or null
+// When the census first saw each of those tags (unix seconds; 0 = historic), from the
+// additive first_seen map in knots-releases.json. A tag existing is not enough: Knots keeps
+// one knots date across a point series, so a fork broadcasting /Satoshi:29.5.2/Knots:20260508/
+// before 29.5.2 exists would match a real v29.5.2.knots20260508 the day it is tagged. With a
+// sample time, a user agent only verifies at or after its tag's first_seen. null (an older
+// knots-releases.json without the map) = existence only, the previous behaviour.
+let KNOTS_FIRST_SEEN = null;     // Map of release key -> unix seconds, or null
 // The same shape policy_model._OFFICIAL_KNOTS_UA matches: leading segment only, an optional
 // -uacomment, and anything after the Knots segment ignored.
 const KNOTS_UA = /^\/Satoshi:(\d+)\.(\d+)(?:\.(\d+))?(?:\([A-Za-z0-9 .,;_?@-]*\))?\/Knots:(\d{8})(?:rc(\d+))?\//;
@@ -107,12 +114,19 @@ const knotsUaKey = ua => knotsMatchKey(ua, KNOTS_UA);
 const knotsTagKey = name => knotsMatchKey(name, KNOTS_TAG);
 // Is this string in the official release shape at all (whatever version it claims)?
 const isOfficialShape = ua => knotsUaKey(ua) !== null;
-function isVerifiedKnots(ua) {
+// ts (optional): unix time of the sample the user agent was seen in. Omitted, or no
+// first_seen map loaded, means "does this release exist at all".
+function isVerifiedKnots(ua, ts) {
   const k = knotsUaKey(ua);
   if (k === null) return false;      // renamed forks and anything malformed
   if (!KNOTS_TAGS) return true;      // no list loaded: behave as this page used to
-  return KNOTS_TAGS.has(k);
+  if (!KNOTS_TAGS.has(k)) return false;
+  if (typeof ts !== "number" || !Number.isFinite(ts) || !KNOTS_FIRST_SEEN) return true;
+  const fs = KNOTS_FIRST_SEEN.get(k);
+  return fs === undefined || ts >= fs;
 }
+// The ts of the sample this page is showing (data.json), or null before it has loaded.
+const sampleTs = () => (DATA ? numOr(DATA.ts, null) : null);
 
 // One banner element, one styling, two headlines: a failure to load anything, and data
 // that loaded but is too old to read as current. head and msg both carry a thrown
@@ -437,7 +451,7 @@ function readiness(basis, list) {
 function releaseTag(ua) {
   if (/oracle/i.test(ua)) return "unverified third-party build";
   if (!/Knots/i.test(ua)) return "not Knots, but claims the BLAKE2b bit";
-  if (isOfficialShape(ua) && !isVerifiedKnots(ua))
+  if (isOfficialShape(ua) && !isVerifiedKnots(ua, sampleTs()))
     return "unrecognised version, not a published Knots release";
   if (/rc\d/i.test(ua)) return "release candidate";
   return "";
@@ -1011,7 +1025,7 @@ function vpClassify(ua) {
   // present a made-up rc as an official pre-release. This subsumes the old
   // oracle/not-Knots test (both fail the shape check) and also catches a modified Knots
   // segment, e.g. a git build /Knots:20260508-abc1234/, which used to be drawn as a release.
-  if (!isVerifiedKnots(ua)) return { key: "other", sub: ua };
+  if (!isVerifiedKnots(ua, sampleTs())) return { key: "other", sub: ua };
   if (/rc\d/i.test(ua)) return { key: "rc", sub: ua };
   const m = VP_SAT.exec(ua);
   if (!m) return { key: "other", sub: ua };   // says Knots but carries no Satoshi base version
@@ -1269,7 +1283,7 @@ function policyReleaseTs(id) {
     const m = OFFICIAL_UA.exec(r.ua);
     // ...and a real release, not merely a release-shaped string: a fork claiming a version
     // above the minimum would otherwise date the marker to the day that fork appeared.
-    if (!m || m[2] || !verAtLeast(verParts(m[1]), min) || !isVerifiedKnots(r.ua)) continue;
+    if (!m || m[2] || !verAtLeast(verParts(m[1]), min) || !isVerifiedKnots(r.ua, ts)) continue;
     if (best === null || ts < best) best = ts;
   }
   return best;
@@ -2375,7 +2389,8 @@ function renderUpgrade() {
   // the segment); the explicit rc test stays as belt and braces. And an unverified build is
   // not a release at all, so it has no upgrade curve to report.
   const rows = RELEASE_ROWS.filter(r => obj(r) && typeof r.ua === "string" &&
-    r.knots_release !== false && UPG_PLAIN.test(r.ua) && isVerifiedKnots(r.ua) &&
+    r.knots_release !== false && UPG_PLAIN.test(r.ua) &&
+    isVerifiedKnots(r.ua, numOr(r.first_ts, null)) &&
     !/rc\d/i.test(r.ua) &&
     (numOr(r.days_to_25, null) !== null || numOr(r.nodes_now, 0) > 0));
   // A releases.json published before days_to_* existed would give a table of nothing but
@@ -2585,11 +2600,23 @@ fetch("knots-releases.json?t=" + Date.now())
     const keys = new Set();
     for (const n of names) { const k = knotsTagKey(n); if (k !== null) keys.add(k); }
     if (!keys.size) return;                 // a list with no usable tag is no list at all
+    // first_seen is additive and optional: absent or malformed -> existence only. A name with
+    // no usable entry is left out of the map, i.e. trusted, exactly as before the map existed.
+    let fsMap = null;
+    if (obj(j.first_seen)) {
+      fsMap = new Map();
+      for (const n of names) {
+        const k = knotsTagKey(n), v = numOr(j.first_seen[n], null);
+        if (k === null || v === null || v < 0) continue;
+        if (!fsMap.has(k) || v < fsMap.get(k)) fsMap.set(k, v);
+      }
+    }
     KNOTS_TAGS = keys;
+    KNOTS_FIRST_SEEN = fsMap;
     if (DATA) { renderSoftware(); renderVersionPie(); }
     if (POLICY_SERIES) drawPolicyChart();   // the release markers are scored against it
   })
-  .catch(() => { KNOTS_TAGS = null; });
+  .catch(() => { KNOTS_TAGS = null; KNOTS_FIRST_SEEN = null; });
 
 // policies.json: the policy chart's id->label names, and the fallback source of policy NAMES
 // for the activation section when the published sample predates data.policy/next_policy. It

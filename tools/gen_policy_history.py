@@ -78,7 +78,7 @@ def decimate(points):
     return kept + recent
 
 
-def _storage_buckets(rec, ids, policies, tags):
+def _storage_buckets(rec, ids, policies, tags, ts=None):
     """(buckets, total) over the recently-polled population from versions_storage, or None
     when this sample carries no usable one.
 
@@ -104,7 +104,7 @@ def _storage_buckets(rec, ids, policies, tags):
         n = storage_total(split)
         if n <= 0:
             continue
-        buckets[policy_bucket(str(ua), policies, tags)] += n
+        buckets[policy_bucket(str(ua), policies, tags, ts)] += n
         total += n
     if total <= 0:
         return None
@@ -116,7 +116,9 @@ def _storage_buckets(rec, ids, policies, tags):
 def build_policy_history(lines, policies, tags=None):
     """`tags` is the set of real Knots release tags every bucket is scored against (see
     policy_model.load_known_tags): an official-SHAPED user agent for a version Knots never
-    released falls to "pre" like any other fork, in the whole retroactive series."""
+    released falls to "pre" like any other fork, in the whole retroactive series. Each sample
+    is scored at its OWN ts, so a tag that first appeared at T (policy_model.KnownTags
+    first_seen) cannot lift a fork wearing that version into a tier before T."""
     if tags is None:
         tags = load_known_tags()
     ids = ["pre"] + [p["id"] for p in sorted(policies, key=lambda x: x["activation"])]
@@ -144,7 +146,7 @@ def build_policy_history(lines, policies, tags=None):
             n = _as_int(count)
             if n <= 0:
                 continue
-            buckets[policy_bucket(str(ua), policies, tags)] += n
+            buckets[policy_bucket(str(ua), policies, tags, ts)] += n
             total += n
         if total != reach:
             continue
@@ -153,7 +155,7 @@ def build_policy_history(lines, policies, tags=None):
         # over the recently-polled population, where the sample publishes enough to compute
         # it. `basis` is always present so a reader never has to infer it from a key's
         # absence.
-        got = _storage_buckets(rec, ids, policies, tags)
+        got = _storage_buckets(rec, ids, policies, tags, ts)
         if got is not None:
             point["buckets_recent"], point["total_recent"] = got
             point["basis"] = "storage"
@@ -220,6 +222,26 @@ def _run_self_test():
     check("unreleased version not in a tier", fp["buckets"]["m180"], 0)
     check("the real release still counts", fp["buckets"]["m45"], 1)
     check("buckets still sum to reachable", sum(fp["buckets"].values()), 3)
+
+    # Time-aware: a real v29.5.2.knots20260508 tagged at T must not lift a fork that wore that
+    # version before T into a tier. Both bases (versions and versions_storage) are gated.
+    from policy_model import tags_from_first_seen
+    T = 5000
+    TT = tags_from_first_seen({"v29.4.2.knots20260508": 0, "v29.5.2.knots20260508": T})
+    F52 = "/Satoshi:29.5.2/Knots:20260508/"
+    TL = ['{"ts":%d,"b2b_reachable":2,"b2b_polled_recently":2,"storage_archival":2,'
+          '"storage_pruned":0,"storage_other":0,'
+          '"versions":{"%s":1,"/Satoshi:29.4.2/Knots:20260508/":1},'
+          '"versions_storage":{"%s":{"archival":1,"pruned":0,"other":0},'
+          '"/Satoshi:29.4.2/Knots:20260508/":{"archival":1,"pruned":0,"other":0}}}'
+          % (ts, F52, F52) for ts in (T - 1, T)]
+    tp = build_policy_history(TL, POL, TT)
+    check("before T: fork in pre", tp[0]["buckets"], {"pre": 1, "m45": 1, "m180": 0})
+    check("before T: fork in pre (storage basis)", tp[0]["buckets_recent"],
+          {"pre": 1, "m45": 1, "m180": 0})
+    check("at T: fork in m180", tp[1]["buckets"], {"pre": 0, "m45": 1, "m180": 1})
+    check("at T: fork in m180 (storage basis)", tp[1]["buckets_recent"],
+          {"pre": 0, "m45": 1, "m180": 1})
 
     # Every point says which basis it carries, and a sample with no versions_storage says
     # "versions" rather than leaving the reader to infer it from a missing key.

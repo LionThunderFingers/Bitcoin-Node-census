@@ -100,7 +100,7 @@ from policy_model import (  # noqa: F401
     next_policy, next_policy_block, policy_summary, enforcing_versions,
     merge_versions_storage, storage_total,
     is_verified_knots, load_known_tags, load_known_tag_names, tags_from_names,
-    tag_tuple, ua_tuple,
+    tag_tuple, ua_tuple, load_known_tag_first_seen, tags_from_first_seen,
 )
 PY
 
@@ -591,6 +591,100 @@ PY
         echo "FAIL  seed-publish --no-git did not complete over the fixture" >&2
         rc=1
     fi
+
+    # ---- a release tag that appears LATE (first_seen), end to end --------------------
+    # The hole: a fork broadcasts /Satoshi:29.5.2/Knots:20260508/ before any such release
+    # exists; then a real v29.5.2.knots20260508 is tagged and the fetcher records it at T.
+    # Every file is rebuilt from the whole census.jsonl, so without first_seen the fork's
+    # whole past would verify. Three samples at T-3600, T, T+3600, a cache holding the
+    # shipped tags (first_seen 0) plus v29.5.2 at T: only the samples at or after T may
+    # count the fork, in every generated file.
+    echo "--- late tag (first_seen) through --no-git ---"
+    lt="$st_tmp/late"
+    mkdir -p "$lt/work"
+    cp "$gw/policies.json" "$lt/work/policies.json"
+    python3 - "$lt" "$TOOLS/knots-tags.default.json" <<'PY'
+import json, os, sys
+d, default = sys.argv[1], sys.argv[2]
+T = 1000003600
+A, F = "/Satoshi:29.5.1/Knots:20260508/", "/Satoshi:29.5.2/Knots:20260508/"
+names = json.load(open(default))["tags"]
+with open(os.path.join(d, "tags.json"), "w") as f:
+    json.dump({"fetched": T, "tags": sorted(names + ["v29.5.2.knots20260508"]),
+               "first_seen": dict({n: 0 for n in names}, **{"v29.5.2.knots20260508": T})}, f)
+
+
+def rec(ts):
+    return {"ts": ts, "dump_ts": ts, "total": 100, "reachable": 20, "b2b": 20,
+            "b2b_reachable": 10, "b2b_polled_recently": 10, "max_height": 986200,
+            "h_tip": 10, "h_near": 0, "h_day": 0, "h_behind": 0,
+            "versions": {A: 5, F: 5},
+            "heights_by_version": {A: {"tip": 5, "near": 0, "day": 0, "behind": 0},
+                                   F: {"tip": 5, "near": 0, "day": 0, "behind": 0}}}
+
+
+with open(os.path.join(d, "census.jsonl"), "w", newline="\n") as f:
+    for ts in (T - 3600, T, T + 3600):
+        f.write(json.dumps(rec(ts)) + "\n")
+with open(os.path.join(d, "census-early.jsonl"), "w", newline="\n") as f:
+    f.write(json.dumps(rec(T - 3600)) + "\n")
+PY
+    mkdir -p "$lt/early"
+    cp "$gw/policies.json" "$lt/early/policies.json"
+    if KNOTS_TAGS_CACHE="$lt/tags.json" CENSUS="$lt/census.jsonl" WORK="$lt/work" \
+         POLICIES="$lt/work/policies.json" CESSPOOL_CACHE="$st_tmp/nocache" \
+         "$0" --no-git >/dev/null 2>&1 \
+       && KNOTS_TAGS_CACHE="$lt/tags.json" CENSUS="$lt/census-early.jsonl" WORK="$lt/early" \
+         POLICIES="$lt/early/policies.json" CESSPOOL_CACHE="$st_tmp/nocache" \
+         "$0" --no-git >/dev/null 2>&1; then
+        python3 -I - "$lt" <<'PY' || rc=1
+import json, os, sys
+d = sys.argv[1]
+T = 1000003600
+F = "/Satoshi:29.5.2/Knots:20260508/"
+load = lambda *p: json.load(open(os.path.join(d, *p), encoding="utf-8"))
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-56s got %r want %r" % ("ok  " if ok else "FAIL", label, got, want))
+
+
+kr = load("work", "knots-releases.json")
+check("knots-releases.json lists the late tag", "v29.5.2.knots20260508" in kr["tags"], True)
+check("knots-releases.json first_seen of the late tag is T",
+      kr["first_seen"].get("v29.5.2.knots20260508"), T)
+check("knots-releases.json first_seen of a historic tag is 0",
+      kr["first_seen"].get("v29.5.1.knots20260508"), 0)
+check("first_seen covers exactly the tags", sorted(kr["first_seen"]), kr["tags"])
+check("existing keys kept", sorted(k for k in kr if k != "first_seen"),
+      ["generated", "source", "sources", "tags"])
+dj = load("work", "data.json")
+check("data.json (sample after T): fork enforcing", F in dj["enforcing_versions"], True)
+de = load("early", "data.json")
+check("data.json (sample before T): fork NOT enforcing", F in de["enforcing_versions"], False)
+check("data.json (sample before T): split puts it on the other side",
+      de["heights_by_enforcement"]["enforcing"]["tip"], 5)
+h = load("work", "history.json")
+check("history.json enforcing: fork only from T on", [p["enforcing"] for p in h], [5, 10, 10])
+ph = load("work", "policy-history.json")
+check("policy-history.json: fork in pre before T, m180 from T",
+      [(p["buckets"]["pre"], p["buckets"]["m180"]) for p in ph], [(5, 5), (0, 10), (0, 10)])
+rel = {r["ua"]: r for r in load("work", "releases.json")}
+check("releases.json: fork row exists", F in rel, True)
+check("releases.json: fork row cannot start before T", rel.get(F, {}).get("first_ts"), T)
+rel_e = {r["ua"] for r in load("early", "releases.json")}
+check("releases.json (only pre-T samples): no fork row", F in rel_e, False)
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+    else
+        echo "FAIL  seed-publish --no-git did not complete over the late-tag fixture" >&2
+        rc=1
+    fi
     exit $rc
 fi
 
@@ -719,12 +813,18 @@ if isinstance(raw_storage, dict):
 # that ships inside the same data.json, so it cannot be left holding one scored against
 # a rule that is no longer in force.
 # Sorted for a stable diff between runs.
+#
+# Scored at the sample's own ts: a user agent whose release tag first appeared after this
+# sample was taken (policy_model.KnownTags first_seen) is not that release yet in it. With
+# no usable ts the check falls back to tag existence only, the old behaviour.
+_sts = d.get("ts")
+sample_ts = _sts if isinstance(_sts, int) and not isinstance(_sts, bool) and _sts > 0 else None
 seen = set()
 for field in ("versions", "versions_storage", "heights_by_version",
               "heights_by_version_recent"):
     if isinstance(d.get(field), dict):
         seen.update(d[field].keys())
-d["enforcing_versions"] = enforcing_versions(seen, min_version)
+d["enforcing_versions"] = enforcing_versions(seen, min_version, None, sample_ts)
 
 # Which policy those heights and that enforcing list belong to, by name, plus the next one
 # to activate. The page titles its activation section from these instead of hardcoding a
@@ -732,7 +832,7 @@ d["enforcing_versions"] = enforcing_versions(seen, min_version)
 # next_policy is null once the last epoch in policies.json has activated; the page then
 # falls back to describing the current one.
 d["policy"] = policy_summary(cur)
-d["next_policy"] = next_policy_block(policies, max_height, seen)
+d["next_policy"] = next_policy_block(policies, max_height, seen, None, sample_ts)
 
 d["heights"] = {
     "tip": d.pop("h_tip", 0), "near": d.pop("h_near", 0),
@@ -761,7 +861,8 @@ def _split_by_enforcement(hbv):
         "not_enforcing": {"tip": 0, "near": 0, "day": 0, "behind": 0},
     }
     for ua, buckets in hbv.items():
-        side = split["enforcing"] if classify_enforcing(ua, min_version) else split["not_enforcing"]
+        side = (split["enforcing"] if classify_enforcing(ua, min_version, None, sample_ts)
+                else split["not_enforcing"])
         if not isinstance(buckets, dict):
             buckets = {}
         for bucket in ("tip", "near", "day", "behind"):
@@ -863,9 +964,13 @@ for line in lines:
         versions = {}
     # Applied RETROACTIVELY with the CURRENT classifier, from the per-version counts
     # each sample stored: the whole series is rescored on every run, so the curve is
-    # never kinked by a policy change partway through it.
+    # never kinked by a policy change partway through it. Each sample is scored at its OWN
+    # ts, so a release tag that first appeared at T cannot make a fork that wore that version
+    # count as enforcing in samples taken before T.
+    rec_ts = as_int(rec.get("ts"))
     enforcing_count = sum(
-        as_int(count) for ua, count in versions.items() if classify_enforcing(ua, min_version)
+        as_int(count) for ua, count in versions.items()
+        if classify_enforcing(ua, min_version, None, rec_ts)
     )
     point = {
         "ts": as_int(rec.get("ts")),
@@ -989,6 +1094,9 @@ import json, sys, time
 names = load_known_tag_names()
 if not names:
     sys.exit("no tag list")
+# Additive: when this census first saw each tag (unix seconds; 0 = historic, trusted for all
+# history). census.js uses it to score a sample only against tags that existed by then.
+first_seen = load_known_tag_first_seen()
 sys.stdout.write(json.dumps({
     "source": {"name": "Bitcoin Knots release tags (bitcoinknots/bitcoin + knots-dev/bitcoin)",
                "url": "https://github.com/bitcoinknots/bitcoin/tags"},
@@ -996,6 +1104,7 @@ sys.stdout.write(json.dumps({
                 {"name": "knots-dev/bitcoin", "url": "https://github.com/knots-dev/bitcoin/tags"}],
     "generated": int(time.time()),
     "tags": names,
+    "first_seen": {n: first_seen[n] for n in names},
 }, separators=(",", ":")) + "\n")
 PY
 then

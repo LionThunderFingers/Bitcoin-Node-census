@@ -26,9 +26,20 @@ limit, and the tag list of a public repository needs no credentials.
 
 Cache layout:
   CACHE  {"fetched": <unix>, "tags": [sorted union],
-          "sources": {"<owner>/<repo>": [sorted names], ...}}
-`tags` is the union and is the only field anything reads; `sources` is there so a human can
-see which repository a tag came from without re-querying GitHub.
+          "sources": {"<owner>/<repo>": [sorted names], ...},
+          "first_seen": {"<tag>": <unix>, ...}}
+`tags` is the union; `sources` is there so a human can see which repository a tag came from
+without re-querying GitHub. `first_seen` (additive) is when this fetcher first saw each tag,
+and policy_model only verifies a user agent in samples taken at or after it: without it, a
+fork already broadcasting /Satoshi:29.5.2/Knots:20260508/ would retroactively verify over its
+whole history the day a real v29.5.2.knots20260508 is tagged. Rules:
+  - a tag already in the cache keeps its first_seen EXACTLY, run after run;
+  - a tag new in this run gets this run's time;
+  - migration: a cache written before first_seen existed has every one of its tags set to 0
+    ("trusted for all history" -- they were all historic when this was introduced); tags new
+    in that same run still get this run's time;
+  - a cached tag missing from a present map (a hand edit) gets the cache's `fetched` time,
+    which is what policy_model assumes for it too.
 
 Exit 0 on success, 1 on ANY failure -- network, HTTP error, rate limit, a redirect, a bad
 shape, a repository that yields no valid tag, or a union that is MISSING a tag the cache
@@ -129,17 +140,35 @@ def _load(raw):
         raise ValueError("not JSON: %s" % type(e).__name__)
 
 
-def read_cached_names(path):
-    """The valid tag names already in the cache, or [] when there is no usable cache. Never
-    raises: a corrupt cache must not stop a good fetch from replacing it."""
+def _valid_ts(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def read_cached_first_seen(path):
+    """{valid tag name already in the cache: first_seen}, or {} when there is no usable
+    cache. A cache without a "first_seen" key (written before it existed) gives 0 for every
+    name -- the migration rule; a name missing from a present map gives the cache's
+    `fetched` time (else 0). Never raises: a corrupt cache must not stop a good fetch from
+    replacing it."""
     try:
         with open(path, "rb") as f:
             d = json.loads(f.read(MAX_BYTES).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return []
+        return {}
     if not isinstance(d, dict) or not isinstance(d.get("tags"), list):
-        return []
-    return [n for n in d["tags"] if isinstance(n, str) and TAG_NAME.match(n)]
+        return {}
+    names = [n for n in d["tags"] if isinstance(n, str) and TAG_NAME.match(n)]
+    if "first_seen" not in d:
+        return {n: 0 for n in names}
+    fs = d["first_seen"] if isinstance(d["first_seen"], dict) else {}
+    fallback = d.get("fetched") if _valid_ts(d.get("fetched")) else 0
+    return {n: (fs[n] if _valid_ts(fs.get(n)) else fallback) for n in names}
+
+
+def read_cached_names(path):
+    """The valid tag names already in the cache, or [] when there is no usable cache. Never
+    raises: a corrupt cache must not stop a good fetch from replacing it."""
+    return list(read_cached_first_seen(path))
 
 
 def _write(path, obj):
@@ -204,12 +233,17 @@ def _run(cache_path, opener, now, sleep):
     # this whole mechanism exists to prevent, just in the other direction. A genuine deletion
     # is handled by the operator editing knots-tags.default.json, not by a silent shrink.
     # Every vanished name is listed so the journal alone says which tag was pulled.
-    missing = sorted(set(read_cached_names(cache_path)) - names)
+    cached = read_cached_first_seen(cache_path)
+    missing = sorted(set(cached) - names)
     if missing:
         raise ValueError("the fetched list is missing %d tag(s) the cache already holds: %s "
                          "(searched %s); keeping the cache"
                          % (len(missing), ", ".join(missing), ", ".join(REPOS)))
-    _write(cache_path, {"fetched": int(now), "tags": sorted(names), "sources": sources})
+    # first_seen: a cached tag keeps its value exactly (read_cached_first_seen already turned
+    # a pre-first_seen cache into 0s); only a tag this cache has never held gets `now`.
+    first_seen = {n: cached[n] if n in cached else int(now) for n in sorted(names)}
+    _write(cache_path, {"fetched": int(now), "tags": sorted(names), "sources": sources,
+                        "first_seen": first_seen})
     return 0
 
 
@@ -362,8 +396,10 @@ def _run_self_test():
             check("every page requested, first repo first", log == [F1, P2, F2])
             check("spaced between every request, across repos too",
                   sl == [SPACING, SPACING])
-            check("cache shape", sorted(got) == ["fetched", "sources", "tags"]
+            check("cache shape", sorted(got) == ["fetched", "first_seen", "sources", "tags"]
                   and got["fetched"] == 1234)
+            check("fresh cache: every tag first seen now",
+                  got["first_seen"] == {n: 1234 for n in BOTH})
             check("tags is the sorted, filtered UNION", got["tags"] == BOTH)
             check("sources keyed by repo", sorted(got["sources"]) == sorted(REPOS))
             check("sources record each repo's own names",
@@ -525,6 +561,81 @@ def _run_self_test():
         check("urlopen accepts both repos' first pages",
               all(any(allowed_url(first_url(r), q) for q in REPOS) for r in REPOS))
 
+    def test_first_seen():
+        """Per-tag first-seen times: migration, preservation, new tags, failures."""
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "tags.json")
+            # MIGRATION: a cache written before first_seen existed (the live one). Every tag
+            # it holds is historic -> 0; a tag new in the same run gets that run's time.
+            OLD = sorted(set(REAL) | set(DEV))
+            with open(c, "w") as f:
+                json.dump({"fetched": 50, "tags": OLD, "sources": {}}, f)
+            t = two_repos(second=page(DEV + ["v29.5.2.knots20260508"], None))
+            check("migration run ok", run(c, make_opener(t), 1000, lambda s: None) == 0)
+            fs = json.load(open(c))["first_seen"]
+            check("migration: every tag already cached -> 0",
+                  all(fs[n] == 0 for n in OLD))
+            check("migration: a tag new in the same run -> now",
+                  fs["v29.5.2.knots20260508"] == 1000)
+            check("migration: map covers exactly the tags",
+                  sorted(fs) == json.load(open(c))["tags"])
+            # PRESERVATION: rerun later with the same list -> identical map, new fetched
+            check("rerun ok", run(c, make_opener(t), 2000, lambda s: None) == 0)
+            got = json.load(open(c))
+            check("rerun: first_seen preserved exactly", got["first_seen"] == fs
+                  and got["fetched"] == 2000)
+            # a later new tag (here an rc) gets the later time; nothing else moves
+            t2 = two_repos(second=page(DEV + ["v29.5.2.knots20260508",
+                                              "v29.5.3.knots20260508rc1"], None))
+            check("growth run ok", run(c, make_opener(t2), 3000, lambda s: None) == 0)
+            fs2 = json.load(open(c))["first_seen"]
+            check("new rc tag -> its own run's time", fs2["v29.5.3.knots20260508rc1"] == 3000)
+            check("growth: every older value unchanged",
+                  all(fs2[n] == v for n, v in fs.items()))
+            # a tag moving between repos keeps its first_seen (the union is what counts)
+            t3 = two_repos(first=page([n for n in REAL if n != "v29.5.1.knots20260508"], None),
+                           second=page(DEV + ["v29.5.2.knots20260508",
+                                              "v29.5.3.knots20260508rc1",
+                                              "v29.5.1.knots20260508"], None))
+            check("move run ok", run(c, make_opener(t3), 4000, lambda s: None) == 0)
+            check("a tag moving between repos keeps first_seen",
+                  json.load(open(c))["first_seen"] == fs2)
+            # FAILURE leaves the map untouched like everything else (all-or-nothing)
+            before = open(c, "rb").read()
+            check("failed run -> exit 1",
+                  run(c, make_opener(two_repos(second=TimeoutError("t"))), 5000,
+                      lambda s: None) == 1)
+            check("failed run -> cache (and first_seen) byte-identical",
+                  open(c, "rb").read() == before)
+            # SHRINK guard still bites with first_seen present
+            check("shrink still refused", run(c, make_opener(two_repos()), 5001,
+                                              lambda s: None) == 1
+                  and open(c, "rb").read() == before)
+            # a cached tag missing from a present map (hand edit) -> the cache's fetched
+            obj = json.load(open(c))
+            del obj["first_seen"]["v29.5.3.knots20260508rc1"]
+            obj["first_seen"]["v29.5.2.knots20260508"] = "junk"
+            with open(c, "w") as f:
+                json.dump(obj, f)
+            check("hand-edited map read with `fetched` fallback",
+                  read_cached_first_seen(c)["v29.5.3.knots20260508rc1"] == 4000
+                  and read_cached_first_seen(c)["v29.5.2.knots20260508"] == 4000)
+            check("rerun after hand edit ok", run(c, make_opener(t3), 6000, lambda s: None) == 0)
+            check("...and repairs it to the fallback, never to now",
+                  json.load(open(c))["first_seen"]["v29.5.3.knots20260508rc1"] == 4000)
+            # policy_model reads the same map with the same rules
+            try:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import policy_model
+                fb = os.path.join(d, "fb.json")
+                with open(fb, "w") as f:
+                    json.dump({"tags": ["v27.1.knots20240621"]}, f)
+                pm = policy_model.load_known_tag_first_seen(c, fb)
+                check("policy_model reads the fetcher's first_seen",
+                      pm == read_cached_first_seen(c))
+            except ImportError:
+                print("skip  policy_model not importable from here")
+
     def _raises(fn):
         try:
             fn()
@@ -534,7 +645,7 @@ def _run_self_test():
 
     for t in (test_name_filter, test_link_header, test_happy_path, test_failures_leave_cache,
               test_shrink_message_names_the_tags, test_corrupt_cache_is_replaced,
-              test_no_redirects):
+              test_no_redirects, test_first_seen):
         try:
             t()
         except Exception as e:

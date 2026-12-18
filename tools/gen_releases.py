@@ -56,12 +56,14 @@ import json
 import sys
 
 try:
-    from policy_model import (canonicalize, is_verified_knots, load_known_tags,
-                              merge_versions_storage, storage_total, ua_tuple)
+    from policy_model import (canonicalize, is_verified_knots, knots_first_seen,
+                              load_known_tags, merge_versions_storage, storage_total,
+                              ua_tuple)
 except ImportError:  # running from another directory
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import (canonicalize, is_verified_knots, load_known_tags,
-                              merge_versions_storage, storage_total, ua_tuple)
+    from policy_model import (canonicalize, is_verified_knots, knots_first_seen,
+                              load_known_tags, merge_versions_storage, storage_total,
+                              ua_tuple)
 
 PEAK_FLOOR = 50
 
@@ -187,6 +189,21 @@ def build_releases(lines, tags=None):
 
     acc = {}  # ua -> aggregate
 
+    # Time-aware verification: an official-SHAPED user agent only contributes the samples
+    # taken at or after its tag's first_seen (policy_model.KnownTags). A fork that wore
+    # /Satoshi:29.5.2/Knots:20260508/ for weeks before a real v29.5.2.knots20260508 was tagged
+    # therefore cannot start the 29.5.2 row, set its peak or seed its upgrade curve before
+    # the tag existed. Anything not in the official shape is unaffected. The skipped samples
+    # still sit in every denominator, exactly like an unverified row (dropped per ROW).
+    since = {}
+
+    def counted(ua, ts):
+        if ua not in since:
+            since[ua] = (0 if ua_tuple(ua) is None
+                         else knots_first_seen(ua, tags))
+        s = since[ua]
+        return s is not None and ts >= s
+
     def row(ua, ts):
         return acc.setdefault(ua, {
             "ua": ua, "first_ts": ts, "last_ts": ts,
@@ -210,10 +227,12 @@ def build_releases(lines, tags=None):
 
     # Original fields, unchanged semantics.
     if legacy:
-        _, l_reach, l_counts = next((s for s in reversed(legacy) if s[1] >= PEAK_FLOOR),
-                                    legacy[-1])
+        l_ts, l_reach, l_counts = next((s for s in reversed(legacy) if s[1] >= PEAK_FLOOR),
+                                       legacy[-1])
         for ts, reach, counts in legacy:
             for ua, count in counts.items():
+                if not counted(ua, ts):
+                    continue
                 a = row(ua, ts)
                 a["first_ts"] = min(a["first_ts"], ts)
                 a["last_ts"] = max(a["last_ts"], ts)
@@ -225,10 +244,12 @@ def build_releases(lines, tags=None):
     # Node-count view. "Now" comes from the latest sample whose population clears the floor,
     # so a tiny or torn final sample cannot drive every release's current share.
     if samples:
-        _, now_basis, now_denom, now_counts = next(
+        now_ts, now_basis, now_denom, now_counts = next(
             (s for s in reversed(samples) if s[2] >= PEAK_FLOOR), samples[-1])
         for ts, basis, denom, counts in samples:
             for ua, count in counts.items():
+                if not counted(ua, ts):
+                    continue
                 a = row(ua, ts)
                 a["first_ts"] = min(a["first_ts"], ts)
                 a["last_ts"] = max(a["last_ts"], ts)
@@ -250,11 +271,14 @@ def build_releases(lines, tags=None):
 
     for ua, a in acc.items():
         if legacy:
-            c = l_counts.get(ua, 0)
+            # The "now" sample is gated like every other: a sample from before the tag's
+            # first_seen counts zero for it (only reachable when that sample is older than a
+            # later, sub-floor one that does count).
+            c = l_counts.get(ua, 0) if counted(ua, l_ts) else 0
             a["now_count"] = c
             a["now_pct"] = c / l_reach * 100.0 if l_reach > 0 else 0.0
         if samples:
-            c = now_counts.get(ua, 0)
+            c = now_counts.get(ua, 0) if counted(ua, now_ts) else 0
             a["nodes_now"], a["nodes_now_basis"] = c, now_basis
             a["nodes_now_pct"] = c / now_denom * 100.0 if now_denom > 0 else 0.0
         # Days from first sighting to each threshold, one decimal. Measured from first_ts,
@@ -364,6 +388,40 @@ def _run_self_test():
     none_rows = {r["ua"] for r in build_releases(FORKED, frozenset())}
     check("empty tag set drops every official-shaped row", A in none_rows, False)
     check("empty tag set keeps the fork", FORK in none_rows, True)
+
+    # --- time-aware verification (tag first_seen) ------------------------------------
+    # The hole: a fork broadcast /Satoshi:29.5.2/Knots:20260508/ for weeks before a real
+    # v29.5.2.knots20260508 existed. Once the tag appears at T, its row may only be built from
+    # samples at or after T: no first_ts, peak or upgrade crossing before T. Same for an rc.
+    from policy_model import tags_from_first_seen
+    F52, R53 = "/Satoshi:29.5.2/Knots:20260508/", "/Satoshi:29.5.3/Knots:20260508rc1/"
+    T = 7000
+    TT = tags_from_first_seen({"v29.4.2.knots20260508": 0, "v29.5.2.knots20260508": T,
+                               "v29.5.3.knots20260508rc1": T})
+    HIST = ['{"ts":%d,"b2b_reachable":100,"versions":{"%s":%d,"%s":%d,"%s":%d}}'
+            % (ts, A, 100 - f - r, F52, f, R53, r)
+            for ts, f, r in ((5000, 80, 5), (6000, 60, 5), (6999, 50, 5),
+                             (7000, 10, 2), (8000, 20, 3))]
+    trows = {r["ua"]: r for r in build_releases(HIST, TT)}
+    check("fork row exists once the tag does", F52 in trows, True)
+    check("fork row cannot start before T", trows[F52]["first_ts"], T)
+    check("fork peak only from samples >= T",
+          (trows[F52]["peak_count"], trows[F52]["peak_ts"]), (20, 8000))
+    check("fork nodes_peak only from samples >= T", trows[F52]["nodes_peak"], 20)
+    check("fork never 'reached 25%' (the 80% was before T)", trows[F52]["days_to_25"], None)
+    check("fork now counts", trows[F52]["now_count"], 20)
+    check("rc row cannot start before T", trows[R53]["first_ts"], T)
+    check("rc peak only from samples >= T", trows[R53]["peak_count"], 3)
+    check("denominators untouched: A's peak share is over all 100 nodes",
+          trows[A]["peak_pct"], 88.0)
+    # all history before T: no row at all
+    pre = {r["ua"] for r in build_releases(HIST[:3], TT)}
+    check("all samples before T -> no fork row", F52 in pre, False)
+    check("all samples before T -> no rc row", R53 in pre, False)
+    # existence-only (old) behaviour for comparison: the plain set backdates the row
+    old = {r["ua"]: r for r in build_releases(HIST, tags_from_names(
+        ["v29.4.2.knots20260508", "v29.5.2.knots20260508", "v29.5.3.knots20260508rc1"]))}
+    check("contrast: without first_seen the row starts at 5000", old[F52]["first_ts"], 5000)
 
     # --- nodes_*: peak is the node count, not the share ---------------------------
     # Extra sample where the network is 10x larger: A's share is lower (50%) but its count

@@ -64,6 +64,23 @@ clone of this repo, so a push here cannot change what runs on the host.
   `/GrayersDad:...`) is NOT official-shaped and is unaffected -- it never claimed to be a
   release. seed-census is deliberately NOT filtered: `census.jsonl` keeps every raw user
   agent, so the whole history is rescored, not rewritten, on the next publish.
+
+  **When a tag appeared (`first_seen`).** A tag existing is not enough. Knots keeps one knots
+  date across a point series (29.5 and 29.5.1 are both `knots20260508`), and a fork already
+  broadcasts `/Satoshi:29.5.2/Knots:20260508/`; if a real `v29.5.2.knots20260508` is tagged,
+  the hourly rebuild would otherwise verify that fork over its WHOLE past. So the cache carries
+  an additive `"first_seen": {tag: unix}` map, and a user agent verifies in a sample only when
+  the sample's ts is at or after its tag's first_seen. Fetcher rules: a cached tag keeps its
+  value exactly; a new tag gets the run's time; a cache written before the map existed has
+  all its tags set to 0 ("trusted for all history") on the first run, which is how the live
+  cache migrates. `policy_model` takes the MIN over sources and gives every tag in
+  `knots-tags.default.json` 0, so only add a tag there that is already historic (or give that
+  file its own `first_seen` entry, which `policy_model` honours and old code ignores). Every
+  history rebuild passes the sample's ts: `gen_releases.py` (a row cannot start, peak or cross
+  a threshold before T), `gen_spam_share.py` (each day is scored at the ts of the sample its
+  counts come from), `gen_policy_history.py`, and `seed-publish`'s `data.json` and
+  `history.json`. `knots-releases.json` publishes the same map; `census.js` scores the shown
+  sample with `data.json`'s ts and falls back to existence-only when the map is absent.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
 - `seed-publish` turns the newest census line and the whole series into `data.json`, `history.json`,
   `policy-history.json`, `releases.json`, `spam-share.json`, `knots-releases.json`, `seeds.txt` and
