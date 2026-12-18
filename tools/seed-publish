@@ -250,9 +250,9 @@ CASES = [
     # right version, a knots date that was never built
     ("/Satoshi:29.5.1/Knots:20990101/", False),
     ("/Satoshi:29.4.2/Knots:20250101/", False),
-    # a release candidate that carries no tag in the repository. 29.4.3 shipped without
-    # rc tags, so its rcs cannot be verified and are treated as unofficial builds.
-    ("/Satoshi:29.4.3/Knots:20260508rc1/", False),
+    # 29.4.3's rcs are tagged in knots-dev/bitcoin, not bitcoinknots/bitcoin: verified only
+    # because both repositories are read. An rc number that was never tagged anywhere is not.
+    ("/Satoshi:29.4.3/Knots:20260508rc1/", True),
     ("/Satoshi:29.4.2/Knots:20260508rc9/", False),
     # third-party forks and non-Knots
     ("/OracleKnots:29.4.2(Forever Money)/OracleKnots:20260508/", False),
@@ -703,8 +703,10 @@ names = load_known_tag_names()
 if not names:
     sys.exit("no tag list")
 sys.stdout.write(json.dumps({
-    "source": {"name": "bitcoinknots/bitcoin tags",
+    "source": {"name": "Bitcoin Knots release tags (bitcoinknots/bitcoin + knots-dev/bitcoin)",
                "url": "https://github.com/bitcoinknots/bitcoin/tags"},
+    "sources": [{"name": "bitcoinknots/bitcoin", "url": "https://github.com/bitcoinknots/bitcoin/tags"},
+                {"name": "knots-dev/bitcoin", "url": "https://github.com/knots-dev/bitcoin/tags"}],
     "generated": int(time.time()),
     "tags": names,
 }, separators=(",", ":")) + "\n")
