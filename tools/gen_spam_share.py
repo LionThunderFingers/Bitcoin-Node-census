@@ -8,7 +8,14 @@ browser. Two separate measurements on one UTC-day axis, never merged:
             plain per-block mean and the block count;
   versions: per UTC day, the last valid census sample's rated-good nodes grouped by software
             version (newest few official versions, Plumb anywhere in the user agent, the rest as
-            "other"), as percentages that sum to 100.0.
+            "other"), as percentages that sum to 100.0, in `s` with the node count in `c`.
+            `s2` / `c2` (additive) are the same shares over the RECENTLY-POLLED population --
+            archival and pruned together, the population every other panel on the page counts
+            -- in the same `groups` order, present only for days whose census sample carries a
+            reconcilable versions_storage. `s` and `c` keep their rated-good meaning: other
+            sites read this file, and the two populations differ, so the shares step at the
+            day the seed began publishing versions_storage. The page draws `s2` where it
+            exists and marks that step rather than presenting it as a change in the network.
 Eras start on the UTC day a FINAL official Knots release was first seen by the census (from
 releases.json; release candidates and builds already running when the census began are
 excluded); each era gets its weighted average and per-block mean. "Official" means the
@@ -44,10 +51,12 @@ import sys
 from datetime import date, timedelta
 
 try:
-    from policy_model import is_verified_knots, load_known_tags, ua_tuple
+    from policy_model import (is_verified_knots, load_known_tags,
+                              merge_versions_storage, storage_total)
 except ImportError:  # running from another directory
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import is_verified_knots, load_known_tags, ua_tuple
+    from policy_model import (is_verified_knots, load_known_tags,
+                              merge_versions_storage, storage_total)
 
 _DAY = 86400
 _EPOCH = date(1970, 1, 1)
@@ -319,20 +328,78 @@ def census_samples(lines):
     return out, (samples[0][0] if samples else None)
 
 
-def ua_group(ua, tags=None):
-    """"Plumb" (anywhere in the user agent), else the first X.Y.Z version token, else None.
-    None folds into "other" in build().
+def census_storage_samples(lines):
+    """The same thing over the RECENTLY-POLLED population: ({UTC day: {user agent: count}},
+    ts of the first such sample or None), from versions_storage rather than versions.
 
-    An official-SHAPED /Satoshi:X.Y.Z/Knots:DATE/ that matches no real Knots tag returns
-    None: a fork advertising a version Knots never released must not get a version band of
-    its own, nor be added to a real release's band. Plumb is still decided first -- a Plumb
-    wrapper is identified by its own token, not by a release claim, and that behaviour is
-    deliberately unchanged.
+    Only samples whose split reconciles are kept, validated exactly as gen_releases does it:
+    where the sample publishes the storage_* aggregates or b2b_polled_recently, the per-user-
+    agent split has to agree with them. A sample that fails is skipped on this basis only;
+    its rated-good counts are unaffected, because census_samples reads them independently.
+    """
+    samples = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        ts = _as_int(rec.get("ts"))
+        raw = rec.get("versions_storage")
+        if ts <= 0 or not isinstance(raw, dict) or not raw:
+            continue
+        merged = merge_versions_storage(raw)
+        if not merged:
+            continue
+        bad = False
+        for field, key in (("storage_archival", "archival"), ("storage_pruned", "pruned"),
+                           ("storage_other", "other")):
+            if field in rec and sum(b[key] for b in merged.values()) != _as_int(rec.get(field)):
+                bad = True
+        if bad:
+            continue
+        vs = {ua: storage_total(b) for ua, b in merged.items()}
+        vs = {ua: n for ua, n in vs.items() if n > 0}
+        total = sum(vs.values())
+        if total <= 0:
+            continue
+        if "b2b_polled_recently" in rec and total != _as_int(rec.get("b2b_polled_recently")):
+            continue
+        samples.append((ts, vs))
+    samples.sort(key=lambda p: p[0])
+    out = {}
+    for ts, vs in samples:
+        out[ts // _DAY] = vs
+    return out, (samples[0][0] if samples else None)
+
+
+def ua_group(ua, tags=None):
+    """"Plumb" (anywhere in the user agent), else the version of a VERIFIED official Knots
+    build, else None. None folds into "other" in build().
+
+    A build only gets a version band if it really is that release: the leading
+    /Satoshi:X.Y.Z/Knots:DATE/ segment has to match a real tag in
+    github.com/bitcoinknots/bitcoin. Two things fail that, and both used to pass:
+
+      - an official-SHAPED user agent for a version Knots never released
+        (/Satoshi:29.5.2/Knots:20260508/), which was already excluded;
+      - a RENAMED build that is not in the official shape at all, but carries a
+        version-looking token anyway (/OracleKnots:29.5.1/OracleKnots:20260508/). The shape
+        check was only applied when the string was official-shaped, so this fell through to
+        the bare version-token search and was counted inside the real 29.5.1 band -- a fork
+        whose source nobody can verify, drawn as if it were the release.
+
+    Plumb is still decided first, and deliberately so: a Plumb wrapper is identified by its
+    own token rather than by a release claim, and lumping Plumb nodes into "other" would lose
+    the one band the panel has for them.
     """
     if _PLUMB.search(ua):
         return "Plumb"
-    if ua_tuple(ua) is not None and not is_verified_knots(
-            ua, load_known_tags() if tags is None else tags):
+    if not is_verified_knots(ua, load_known_tags() if tags is None else tags):
         return None
     m = _UA_VERSION.search(ua)
     return m.group(1) if m else None
@@ -445,21 +512,37 @@ def build(cache_dir, census_lines, releases=None, tags=None):
         return out
     first, last = min(byday), max(byday)
     out["first_partial"] = min(b["time"] for b in byday[first]) % _DAY > 3600
+    census_lines = list(census_lines)
     samples, first_ts = census_samples(census_lines)
+    # The same grouping over the recently-polled population (archival AND pruned), which is
+    # what every other panel on the page counts. Additive: `s`/`c` keep their rated-good
+    # meaning for existing readers of this file and `s2`/`c2` carry the wider basis, so
+    # nothing that already reads spam-share.json sees a number change under it.
+    samples_r, _ = census_storage_samples(census_lines)
 
-    day_counts = {}   # census day -> {version group or None: nodes}
-    for d in range(first, last + 1):
-        if d in samples:
-            c = {}
-            for ua, n in samples[d].items():
-                g = ua_group(ua, tags)
-                c[g] = c.get(g, 0) + n
-            day_counts[d] = c
+    def _group(day_samples):
+        out = {}
+        for d in range(first, last + 1):
+            if d in day_samples:
+                c = {}
+                for ua, n in day_samples[d].items():
+                    g = ua_group(ua, tags)
+                    c[g] = c.get(g, 0) + n
+                out[d] = c
+        return out
+
+    day_counts = _group(samples)        # census day -> {version group or None: nodes}
+    day_counts_r = _group(samples_r)
     marks = release_markers(releases, first_ts, tags)
     for m in marks:
         m["day"] = m["ts"] // _DAY
     marks = [m for m in marks if first <= m["day"] <= last]
-    groups = version_groups(day_counts, [m["v"] for m in marks])
+    # ONE band list for both bases, chosen over the union of the two, so the legend, the
+    # colours and the stacking order are identical whichever a day carries. The keys are
+    # made disjoint because version_groups only ever reads .values().
+    union = {("v", d): c for d, c in day_counts.items()}
+    union.update({("s", d): c for d, c in day_counts_r.items()})
+    groups = version_groups(union, [m["v"] for m in marks])
     vset = set(groups)
 
     # spam by kind: only days where every block carries sewage_by_kind
@@ -481,13 +564,22 @@ def build(cache_dir, census_lines, releases=None, tags=None):
                 row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
         else:
             row["n"] = 0
-        if d in day_counts:
+        def _fold(counts):
             folded = {}
-            for g, n in day_counts[d].items():
+            for g, n in counts.items():
                 k = g if g in vset else "other"
                 folded[k] = folded.get(k, 0) + n
-            row["s"] = _tenths(folded, groups)
+            return folded
+
+        if d in day_counts:
+            row["s"] = _tenths(_fold(day_counts[d]), groups)
             row["c"] = sum(day_counts[d].values())
+        # s2/c2: the same shares over the recently-polled population, in the same `groups`
+        # order, present only for days that have one. The page prefers them and marks the
+        # day the basis changes.
+        if d in day_counts_r:
+            row["s2"] = _tenths(_fold(day_counts_r[d]), groups)
+            row["c2"] = sum(day_counts_r[d].values())
         days.append(row)
     out["groups"] = groups
     out["types"] = types
@@ -564,6 +656,23 @@ def _run_self_test():
         check("date-like token is not a version",
               ua_group("/GrayersDad:11.16.2026=BLAKE2b/", TAGS), None)
         check("no version at all", ua_group("/btcwire:1.0/", TAGS), None)
+        # A RENAMED build is not an official build, whatever version number it advertises.
+        # These used to be counted INSIDE the real release's band: the tag check only ran on
+        # official-shaped strings, and a renamed fork is not one, so it fell through to the
+        # bare version-token search. A fork whose source nobody can verify was then drawn as
+        # the release it had named itself after.
+        check("renamed fork claiming a real version -> other",
+              ua_group("/OracleKnots:29.5.1/OracleKnots:20260508/", TAGS), None)
+        check("renamed fork with a uacomment -> other",
+              ua_group("/OracleKnots:29.5.1(Forever Money)/OracleKnots:20260508/", TAGS), None)
+        check("Satoshi with no Knots segment -> other",
+              ua_group("/Satoshi:29.5.1/", TAGS), None)
+        check("a git build -> other",
+              ua_group("/Satoshi:29.5.1/Knots:20260508-abc1234/", TAGS), None)
+        check("anything in front of the official segment -> other",
+              ua_group("/Fake:1.0/Satoshi:29.5.1/Knots:20260508/", TAGS), None)
+        check("a wrapper around a real release still counts",
+              ua_group("/Satoshi:29.5.1/Knots:20260508/PATUM:1.0/", TAGS), "29.5.1")
         # An official-SHAPED user agent for a version Knots never released gets no group of
         # its own and is NOT added to a real release's group: None folds into "other".
         check("unreleased version -> other", ua_group("/Satoshi:29.5.2/Knots:20260508/", TAGS), None)
@@ -694,6 +803,102 @@ def _run_self_test():
             write_batch(d, 0, [b for b in bl if b["time"] // _DAY != 20003], lo=0, hi=999)
             gap = [r for r in build(d, cen, rel, TAGS)["days"] if r["d"] == _iso(20003)][0]
             check("empty day is a gap", gap, {"d": _iso(20003), "n": 0})
+        finally:
+            shutil.rmtree(d)
+
+    def test_storage_basis():
+        """s2 / c2: the same version shares over the recently-polled population."""
+        d = tempfile.mkdtemp()
+        try:
+            bl = []
+            for i in range(3):
+                bl.append(blk(300 + i, D0 + i * _DAY + 600, 0.2, 300))
+            bl.append(blk(400, D0 + 3 * _DAY + 50, 0.2, 100))   # partial day
+            write_batch(d, 0, bl, lo=0, hi=999)
+            A = "/Satoshi:29.5.0/Knots:20260508/"
+            B = "/Satoshi:29.5.1/Knots:20260508/"
+
+            def good(ts, vs):
+                return json.dumps({"ts": ts, "b2b_reachable": sum(vs.values()), "versions": vs})
+
+            def both(ts, vs, split, extra=None):
+                rec = {"ts": ts, "b2b_reachable": sum(vs.values()), "versions": vs,
+                       "versions_storage": split,
+                       "storage_archival": sum(b["archival"] for b in split.values()),
+                       "storage_pruned": sum(b["pruned"] for b in split.values()),
+                       "storage_other": sum(b["other"] for b in split.values())}
+                if extra:
+                    rec.update(extra)
+                return json.dumps(rec)
+
+            cen = [
+                # day 20000: rated-good counts only, as every sample before the split existed
+                good(D0 + 10, {A: 60, B: 40}),
+                # day 20001: both, and the two populations disagree -- 100 rated good, 160
+                # polled, because 60 pruned nodes are never rated good
+                both(D0 + _DAY + 10, {A: 60, B: 40},
+                     {A: {"archival": 60, "pruned": 20, "other": 0},
+                      B: {"archival": 40, "pruned": 40, "other": 0}},
+                     {"b2b_polled_recently": 160}),
+                # day 20002: a split that does not reconcile with b2b_polled_recently. The
+                # rated-good shares survive; only the newer basis is withheld for that day.
+                both(D0 + 2 * _DAY + 10, {A: 50, B: 50},
+                     {A: {"archival": 50, "pruned": 10, "other": 0},
+                      B: {"archival": 50, "pruned": 10, "other": 0}},
+                     {"b2b_polled_recently": 999}),
+            ]
+            out = build(d, cen, None, TAGS)
+            rows = {r["d"]: r for r in out["days"]}
+            check("storage basis: three complete days", sorted(rows), [_iso(20000 + i) for i in range(3)])
+            check("one band list serves both bases", out["groups"],
+                  ["29.5.0", "29.5.1", "Plumb", "other"])
+            # s / c are the rated-good view on every day, exactly as before.
+            check("s on every day", [bool(rows[_iso(20000 + i)].get("s")) for i in range(3)],
+                  [True, True, True])
+            check("c is the rated-good count",
+                  [rows[_iso(20000 + i)]["c"] for i in range(3)], [100, 100, 100])
+            check("day 20001 rated-good shares", rows[_iso(20001)]["s"], [60.0, 40.0, 0.0, 0.0])
+            # s2 / c2 only where the split reconciles.
+            check("s2 only on the day whose split reconciles",
+                  [("s2" in rows[_iso(20000 + i)]) for i in range(3)], [False, True, False])
+            check("c2 is the polled count", rows[_iso(20001)]["c2"], 160)
+            check("c2 > c (pruned nodes are extra)",
+                  rows[_iso(20001)]["c2"] > rows[_iso(20001)]["c"], True)
+            # 80/160 and 80/160: the same two releases, a different population, so the shares
+            # really do move. That step is what the basis marking on the page is for.
+            check("day 20001 polled shares", rows[_iso(20001)]["s2"], [50.0, 50.0, 0.0, 0.0])
+            check("the two bases differ on that day",
+                  rows[_iso(20001)]["s"] != rows[_iso(20001)]["s2"], True)
+            check("s2 sums to 100 wherever it exists",
+                  all(abs(sum(r["s2"]) - 100.0) < 1e-9 for r in out["days"] if "s2" in r), True)
+            check("s2 is in the same order and length as s",
+                  all(len(r["s2"]) == len(r["s"]) == len(out["groups"])
+                      for r in out["days"] if "s2" in r), True)
+            # A renamed fork claiming a real version lands in "other" on BOTH bases, which is
+            # the whole point of the ua_group fix: it must not inflate the release band in
+            # either population.
+            FORK = "/OracleKnots:29.5.1/OracleKnots:20260508/"
+            cen_f = cen[:1] + [both(D0 + _DAY + 10, {A: 60, B: 20, FORK: 20},
+                                    {A: {"archival": 60, "pruned": 20, "other": 0},
+                                     B: {"archival": 20, "pruned": 20, "other": 0},
+                                     FORK: {"archival": 20, "pruned": 20, "other": 0}},
+                                    {"b2b_polled_recently": 160})] + cen[2:]
+            outf = build(d, cen_f, None, TAGS)
+            rf = {r["d"]: r for r in outf["days"]}[_iso(20001)]
+            check("fork is 'other' on the rated-good basis", rf["s"], [60.0, 20.0, 0.0, 20.0])
+            check("fork is 'other' on the polled basis", rf["s2"], [50.0, 25.0, 0.0, 25.0])
+            check("the fork gets no band of its own", "29.5.1" in outf["groups"], True)
+            check("fork: both bases still sum to 100",
+                  (abs(sum(rf["s"]) - 100.0) < 1e-9, abs(sum(rf["s2"]) - 100.0) < 1e-9),
+                  (True, True))
+            # A series with no versions_storage anywhere produces no s2 at all, and `s` is
+            # byte-identical to what it has always been.
+            outg = build(d, [cen[0]], None, TAGS)
+            check("no storage anywhere -> no s2",
+                  any("s2" in r for r in outg["days"]), False)
+            check("no storage anywhere -> s unchanged",
+                  {r["d"]: r.get("s") for r in outg["days"]}[_iso(20000)],
+                  [60.0, 40.0, 0.0, 0.0])
         finally:
             shutil.rmtree(d)
 
@@ -899,7 +1104,8 @@ def _run_self_test():
             shutil.rmtree(d)
 
     for t in (test_types, test_unsafe_files_skipped,test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
-              test_grouping_and_rounding, test_release_markers, test_full_build, test_no_cache, test_grader_version_rejected, test_cache_dedupe_and_junk):
+              test_grouping_and_rounding, test_release_markers, test_full_build,
+              test_storage_basis, test_no_cache, test_grader_version_rejected, test_cache_dedupe_and_junk):
         t()
     print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
     return 1 if failed else 0
