@@ -17,10 +17,10 @@ import json
 import sys
 
 try:
-    from policy_model import parse_policies, policy_bucket
+    from policy_model import load_known_tags, parse_policies, policy_bucket
 except ImportError:
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import parse_policies, policy_bucket
+    from policy_model import load_known_tags, parse_policies, policy_bucket
 
 
 def _as_int(v):
@@ -63,7 +63,12 @@ def decimate(points):
     return kept + recent
 
 
-def build_policy_history(lines, policies):
+def build_policy_history(lines, policies, tags=None):
+    """`tags` is the set of real Knots release tags every bucket is scored against (see
+    policy_model.load_known_tags): an official-SHAPED user agent for a version Knots never
+    released falls to "pre" like any other fork, in the whole retroactive series."""
+    if tags is None:
+        tags = load_known_tags()
     ids = ["pre"] + [p["id"] for p in sorted(policies, key=lambda x: x["activation"])]
     out = []
     for line in lines:
@@ -89,7 +94,7 @@ def build_policy_history(lines, policies):
             n = _as_int(count)
             if n <= 0:
                 continue
-            buckets[policy_bucket(str(ua), policies)] += n
+            buckets[policy_bucket(str(ua), policies, tags)] += n
             total += n
         if total != reach:
             continue
@@ -99,6 +104,11 @@ def build_policy_history(lines, policies):
 
 
 def _run_self_test():
+    from policy_model import tags_from_names
+    # Passed explicitly so these checks do not depend on the host's cached tag list.
+    # 29.9.9 is deliberately absent: it is the unreleased version the guard exists for.
+    TAGS = tags_from_names(["v29.4.1.knots20260508", "v29.4.2.knots20260508",
+                            "v29.5.knots20270101"])
     POL = parse_policies(
         '[{"id":"m45","name":"45d","short":"45d","activation":973440,"end":979920,'
         '"enforcing_min_version":"29.4.2"},'
@@ -115,7 +125,7 @@ def _run_self_test():
         '{"ts":3000,"b2b_reachable":5,"versions":{"/Satoshi:29.4.2/Knots:20260508/":3,'
         '"/Satoshi:29.5.0/Knots:20270101/":2}}',
     ]
-    pts = build_policy_history(FIX, POL)
+    pts = build_policy_history(FIX, POL, TAGS)
     failed = 0
 
     def check(label, got, want):
@@ -137,6 +147,18 @@ def _run_self_test():
     # The fixture above spans seconds, so nothing in it is older than the cutoff: the
     # decimation must be invisible there, which is also the live situation today.
     check("short series is untouched", [p["ts"] for p in pts], [1000, 2000, 3000])
+
+    # A node claiming a version Knots never released is counted, but in "pre": it must not
+    # appear in a policy tier, and the whole series is rescored every run, so the history
+    # corrects itself rather than keeping the old verdict.
+    FAKE = ['{"ts":4000,"b2b_reachable":3,"versions":'
+            '{"/Satoshi:29.9.9/Knots:20270101/":1,"/Satoshi:29.4.2/Knots:20260508/":1,'
+            '"/Satoshi:29.9.9/Knots:20270101/Plumb:18/":1}}']
+    fp = build_policy_history(FAKE, POL, TAGS)[0]
+    check("unreleased version -> pre", fp["buckets"]["pre"], 2)
+    check("unreleased version not in a tier", fp["buckets"]["m180"], 0)
+    check("the real release still counts", fp["buckets"]["m45"], 1)
+    check("buckets still sum to reachable", sum(fp["buckets"].values()), 3)
 
     # --- decimation ---------------------------------------------------------------
     # Hourly points over 120 days, ending on an exact UTC midnight boundary + 23h so the

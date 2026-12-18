@@ -4,7 +4,20 @@
 One row per canonical release ever seen:
   {ua, first_ts, last_ts, peak_pct, peak_count, peak_ts, now_pct, now_count,
    nodes_peak, nodes_peak_ts, nodes_peak_pct, nodes_peak_basis,
-   nodes_now, nodes_now_pct, nodes_now_basis}
+   nodes_now, nodes_now_pct, nodes_now_basis, knots_release}
+
+A user agent in the official Knots release SHAPE that matches no real tag in
+github.com/bitcoinknots/bitcoin gets NO ROW AT ALL: one node advertising
+/Satoshi:29.5.2/Knots:20260508/, a version Knots has never released, otherwise minted a
+release row here, which gen_spam_share.py then turned into a release marker, a version
+band and a spam era. Deleting the row by hand did nothing, because this file is rebuilt
+from the whole census.jsonl every hour. Renamed forks (/OracleKnots:..., /GrayersDad:...)
+are NOT official-shaped and keep their rows exactly as before -- they never claimed to be
+a Knots release. `knots_release` (additive) says which is which, so a reader does not have
+to re-implement the classifier.
+
+Dropping happens at ROW level, never at count level: the per-sample denominators still
+cover every node measured, so no other row's share moves.
 
 peak_* / now_* are the ORIGINAL fields and keep their original meaning, because other sites
 read this file: peak = highest share over rated-good (versions) samples with at least
@@ -32,10 +45,12 @@ import json
 import sys
 
 try:
-    from policy_model import canonicalize, merge_versions_storage, storage_total
+    from policy_model import (canonicalize, is_verified_knots, load_known_tags,
+                              merge_versions_storage, storage_total, ua_tuple)
 except ImportError:  # running from another directory
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import canonicalize, merge_versions_storage, storage_total
+    from policy_model import (canonicalize, is_verified_knots, load_known_tags,
+                              merge_versions_storage, storage_total, ua_tuple)
 
 PEAK_FLOOR = 50
 
@@ -144,10 +159,12 @@ def _legacy_parse(lines):
     return samples
 
 
-def build_releases(lines):
+def build_releases(lines, tags=None):
     """peak_* / now_* keep their original meaning for external readers of releases.json
     (xbtstats): highest SHARE over rated-good samples at or above PEAK_FLOOR, and the
     rated-good share now. The page's node-count view is published alongside as nodes_*."""
+    if tags is None:
+        tags = load_known_tags()
     lines = list(lines)
     samples = _parse_samples(lines)
     legacy = _legacy_parse(lines)
@@ -164,6 +181,10 @@ def build_releases(lines):
             "nodes_peak": None, "nodes_peak_ts": None, "nodes_peak_pct": None,
             "nodes_peak_basis": None, "nodes_now": 0, "nodes_now_pct": 0.0,
             "nodes_now_basis": None,
+            # Additive. True only for a user agent whose leading /Satoshi:X.Y.Z/Knots:DATE/
+            # segment matches a real Knots tag; false for every fork and wrapper. Rows for
+            # which it would be false AND the shape is official are not emitted at all.
+            "knots_release": is_verified_knots(ua, tags),
         })
 
     # Original fields, unchanged semantics.
@@ -206,15 +227,25 @@ def build_releases(lines):
             a["nodes_now"], a["nodes_now_basis"] = c, now_basis
             a["nodes_now_pct"] = c / now_denom * 100.0 if now_denom > 0 else 0.0
 
-    rows = list(acc.values())
+    # An official-SHAPED user agent that matches no release tag is a fork wearing a release
+    # number, not a release: no row. Anything not in that shape is left exactly as it was.
+    rows = [a for a in acc.values()
+            if a["knots_release"] or ua_tuple(a["ua"]) is None]
     rows.sort(key=lambda r: (r["now_pct"], r["peak_pct"] or 0.0), reverse=True)
     return rows
 
 
 def _run_self_test():
+    from policy_model import tags_from_names
     A = "/Satoshi:29.4.2/Knots:20260508/"
     B = "/Satoshi:29.5.0/Knots:20270101/"
     C = "/Satoshi:29.4.1/Knots:20260508/"
+    FAKE = "/Satoshi:29.9.9/Knots:20270101/"       # official shape, no such release
+    FORK = "/OracleKnots:29.9.9/OracleKnots:20270101/"   # not official-shaped: keeps its row
+    # Passed explicitly so these checks do not depend on the host's cached tag list.
+    TAGS = tags_from_names(["v29.4.1.knots20260508", "v29.4.2.knots20260508",
+                            "v29.5.knots20270101"])
+    rel = lambda ls: build_releases(ls, TAGS)
     FIX = [
         '{"ts":1000,"b2b_reachable":5,"versions":{"%s":5}}' % C,          # C: sub-floor only
         'garbage not json',                                               # skipped
@@ -223,7 +254,7 @@ def _run_self_test():
         '{"ts":3000,"b2b_reachable":120,"versions":{"/Satoshi:29.4.2(mempool)/Knots:20260508/":12,"%s":108}}' % B,
         '{"ts":4000,"b2b_reachable":5,"versions":{"%s":5}}' % A,          # sub-floor LATEST
     ]
-    rows = {r["ua"]: r for r in build_releases(FIX)}
+    rows = {r["ua"]: r for r in rel(FIX)}
     failed = 0
 
     def check(label, got, want):
@@ -247,11 +278,49 @@ def _run_self_test():
     check("C.peak_count null", rows[C]["peak_count"], None)
     check("C.now_count", rows[C]["now_count"], 0)
     check("release count (A,B,C)", len(rows), 3)
+    check("every row flagged a real release", {r["knots_release"] for r in rows.values()}, {True})
+
+    # --- an official-SHAPED user agent for a version that was never released -------
+    # THE regression this guard exists for. One node, one sample: it used to mint a full
+    # release row (and through it a release marker, a version band and a spam era). It must
+    # get no row -- while leaving every other row's counts and shares exactly as they were,
+    # because it is dropped per ROW, not out of the denominators.
+    FAKED = FIX + ['{"ts":5000,"b2b_reachable":101,"versions":{"%s":100,"%s":1}}' % (A, FAKE)]
+    frows = {r["ua"]: r for r in rel(FAKED)}
+    check("fake release gets no row", FAKE in frows, False)
+    check("but its sample still counts for the others", frows[A]["now_count"], 100)
+    check("and the denominator is not shrunk to fit",
+          round(frows[A]["now_pct"], 4), round(100 / 101 * 100, 4))
+    # A renamed fork is NOT official-shaped, so it keeps its row exactly as before: it never
+    # claimed to be a Knots release, and dropping it would lose real history.
+    FORKED = FIX + ['{"ts":5000,"b2b_reachable":101,"versions":{"%s":100,"%s":1}}' % (A, FORK)]
+    krows = {r["ua"]: r for r in rel(FORKED)}
+    check("renamed fork keeps its row", FORK in krows, True)
+    check("fork row is flagged not-a-release", krows[FORK]["knots_release"], False)
+    check("fork row still carries its counts", krows[FORK]["now_count"], 1)
+    # An rc that was never tagged is as unverified as a made-up version number.
+    UNTAGGED_RC = "/Satoshi:29.4.2/Knots:20260508rc9/"
+    rcrows = {r["ua"] for r in rel(
+        FIX + ['{"ts":5000,"b2b_reachable":101,"versions":{"%s":100,"%s":1}}'
+               % (A, UNTAGGED_RC)])}
+    check("untagged rc gets no row", UNTAGGED_RC in rcrows, False)
+    # A Plumb wrapper around a REAL release keeps its row (its base verifies); around a fake
+    # one it does not.
+    PL_OK, PL_BAD = A + "Plumb:18/", FAKE + "Plumb:18/"
+    plrows = {r["ua"] for r in rel(
+        FIX + ['{"ts":5000,"b2b_reachable":102,"versions":{"%s":100,"%s":1,"%s":1}}'
+               % (A, PL_OK, PL_BAD)])}
+    check("Plumb on a real release keeps its row", PL_OK in plrows, True)
+    check("Plumb on a fake release gets no row", PL_BAD in plrows, False)
+    # With no tag list at all nothing official-shaped is a release; forks are untouched.
+    none_rows = {r["ua"] for r in build_releases(FORKED, frozenset())}
+    check("empty tag set drops every official-shaped row", A in none_rows, False)
+    check("empty tag set keeps the fork", FORK in none_rows, True)
 
     # --- nodes_*: peak is the node count, not the share ---------------------------
     # Extra sample where the network is 10x larger: A's share is lower (50%) but its count
     # is higher (500). Legacy keeps the 90% share peak; nodes_peak moves to 500.
-    big = {r["ua"]: r for r in build_releases(
+    big = {r["ua"]: r for r in rel(
         FIX + ['{"ts":2500,"b2b_reachable":1000,"versions":{"%s":500,"%s":500}}' % (A, B)])}
     check("legacy peak stays max share", (big[A]["peak_pct"], big[A]["peak_count"]), (90.0, 90))
     check("nodes_peak is max count", (big[A]["nodes_peak"], big[A]["nodes_peak_ts"]), (500, 2500))
@@ -283,7 +352,7 @@ def _run_self_test():
         '"storage_archival":100,"storage_pruned":60,"storage_other":0,'
         '"versions_storage":{"%s":{"archival":100,"pruned":30,"other":0}}}' % (A, A),
     ]
-    srows = {r["ua"]: r for r in build_releases(VS)}
+    srows = {r["ua"]: r for r in rel(VS)}
     check("storage basis recorded", srows[A]["nodes_now_basis"], "storage")
     # S6: A = (20+20) + (40+20) = 100 nodes; denominator 100 + 60 = 160
     check("A nodes_now (merged)", srows[A]["nodes_now"], 100)
@@ -300,7 +369,7 @@ def _run_self_test():
     # populations reports both, and the page captions that step rather than presenting it as
     # adoption. A ran on 90 rated-good nodes at ts 2000 and on 90 recently-polled nodes at ts
     # 5000: equal counts, so the peak stays on the FIRST sample that reached it.
-    mixed = {r["ua"]: r for r in build_releases([FIX[3], VS[0]])}
+    mixed = {r["ua"]: r for r in rel([FIX[3], VS[0]])}
     check("mixed series reports both bases",
           (mixed[A]["nodes_peak_basis"], mixed[A]["nodes_now_basis"]), ("versions", "storage"))
     check("mixed A nodes_peak", mixed[A]["nodes_peak"], 90)

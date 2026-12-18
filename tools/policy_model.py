@@ -8,14 +8,18 @@ are copied verbatim from seed-publish's COMMON_PY; at integration they come from
 block, not a second copy.
 """
 import json
+import os
 import re
 import sys
 
 # --- copied verbatim from seed-publish COMMON_PY ---------------------------------
+# The `date` and `rc` groups were added for the tag check below; the set of strings the
+# pattern matches is unchanged, so every existing caller of .match() behaves exactly as
+# before. Keep it that way: this is the one place the official release SHAPE is defined.
 _OFFICIAL_KNOTS_UA = re.compile(
     r"/Satoshi:(?P<ver>[0-9]+\.[0-9]+(?:\.[0-9]+)?)"
     r"(?:\([A-Za-z0-9 .,;_?@-]*\))?"
-    r"/Knots:[0-9]{8}(?:rc[0-9]+)?/"
+    r"/Knots:(?P<date>[0-9]{8})(?:rc(?P<rc>[0-9]+))?/"
 )
 
 
@@ -30,11 +34,139 @@ def parse_min_version(text):
     return _version_tuple(text)
 
 
-def classify_enforcing(ua, min_version):
+# --- which official-SHAPED user agents are really official builds ----------------
+# The shape above is only what FormatSubVersion() emits; anyone can type it. One node
+# advertising /Satoshi:29.5.2/Knots:20260508/ -- a version Knots has never released --
+# was enough to mint a release row, a release marker, a spam-share era and an
+# "enforcing" verdict out of thin air, and every regeneration recreated it.
+#
+# So the shape is necessary but not sufficient: an official-looking user agent counts as
+# an official build ONLY when it matches a real tag in github.com/bitcoinknots/bitcoin.
+# Both sides are normalised to (major, minor, patch, knots_date, rc_number_or_None) with
+# patch defaulting to 0, because the node reports 29.5.0 for the two-component tag
+# v29.5.knots20260508. The knots DATE is part of the key: /Satoshi:29.5.1/Knots:20990101/
+# is as unverified as a made-up version number.
+#
+# Measurement is NOT filtered by this. seed-census keeps writing raw user agents to
+# census.jsonl; only the published interpretation of them ("official", "release",
+# "enforcing") requires a tag. That separation is deliberate: a fork that renames itself
+# tomorrow must still be visible in the raw series.
+KNOTS_TAGS_CACHE_DEFAULT = "/var/lib/census-knots-tags/tags.json"
+# Committed fallback, installed next to this module. The cache (written hourly by
+# knots-tags-fetch) and the fallback are UNIONED: a tag in either counts, so a host whose
+# fetcher has never run still recognises every release that existed at deploy time, and a
+# release cut after the deploy is recognised as soon as the fetcher sees it.
+DEFAULT_TAGS_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "knots-tags.default.json")
+# Strict: two or three version components, an 8-digit knots date, an optional rcN. Anything
+# else in the repository's tag list (release-note tags, the four-component
+# v0.19.0.1.knots20200104, the pre-Knots v0.12.0rc5) is not a release this census can see
+# in a user agent anyway, and a loose pattern is exactly the hole this check exists to close.
+KNOTS_TAG_NAME = re.compile(r"^v(\d{1,3})\.(\d{1,3})(?:\.(\d{1,3}))?\.knots(\d{8})(?:rc(\d{1,2}))?$")
+_TAG_CACHE = {}
+
+
+def tag_tuple(name):
+    """(major, minor, patch, knots_date, rc_or_None) of a release tag name, or None when the
+    name is not a release tag in the strict shape above."""
+    m = KNOTS_TAG_NAME.match(name) if isinstance(name, str) else None
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0),
+            m.group(4), int(m.group(5)) if m.group(5) is not None else None)
+
+
+def ua_tuple(ua):
+    """The same tuple for the LEADING official-shaped /Satoshi:.../Knots:.../ segment of a
+    user agent, or None when the string is not in that shape. Trailing segments (/Plumb:18/,
+    /PATUM:.../) are ignored exactly as classify_enforcing already ignores them, so a Plumb
+    build is keyed by the Knots release it wraps."""
+    m = _OFFICIAL_KNOTS_UA.match(ua) if isinstance(ua, str) else None
+    if not m:
+        return None
+    parts = [int(p) for p in m.group("ver").split(".")]
+    parts += [0] * (3 - len(parts))
+    rc = m.group("rc")
+    return (parts[0], parts[1], parts[2], m.group("date"),
+            int(rc) if rc is not None else None)
+
+
+def tags_from_names(names):
+    """frozenset of normalised tuples from an iterable of tag names, silently dropping
+    anything that is not a release tag."""
+    out = set()
+    for n in names or ():
+        t = tag_tuple(n)
+        if t is not None:
+            out.add(t)
+    return frozenset(out)
+
+
+def _read_tags_file(path):
+    """The valid tag names in one {"fetched":..,"tags":[..]} file, or [] for a file that is
+    missing, unreadable, not JSON, or not that shape. Never raises: a broken cache must fall
+    back to the committed list, not take the publish down."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(1 << 20)
+        d = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return []
+    if not isinstance(d, dict) or not isinstance(d.get("tags"), list):
+        return []
+    return [n for n in d["tags"] if isinstance(n, str) and KNOTS_TAG_NAME.match(n)]
+
+
+def load_known_tag_names(path=None, default_path=None):
+    """Sorted union of the fetched cache and the committed fallback, as tag NAMES.
+
+    `path` overrides the cache location (else $KNOTS_TAGS_CACHE, else the default). Raises
+    SystemExit when neither source yields a single valid tag: that means the deploy is
+    broken (the fallback ships beside this module), and failing closed is right -- the
+    alternative, treating every official-shaped string as a release, is the bug this
+    function exists to fix.
+    """
+    cache = path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT
+    names = set(_read_tags_file(cache))
+    names.update(_read_tags_file(default_path or DEFAULT_TAGS_FILE))
+    if not names:
+        raise SystemExit(
+            "no Knots release tags available: neither the cache (%s) nor the committed "
+            "fallback (%s) holds a usable tag list, so no user agent could be verified as "
+            "an official release. Refusing to classify rather than trusting the shape."
+            % (cache, default_path or DEFAULT_TAGS_FILE))
+    return sorted(names)
+
+
+def load_known_tags(path=None, default_path=None):
+    """The same list as normalised tuples, memoized per (cache, fallback) pair so the
+    generators do not re-read the files once per user agent."""
+    key = (path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT,
+           default_path or DEFAULT_TAGS_FILE)
+    if key not in _TAG_CACHE:
+        _TAG_CACHE[key] = tags_from_names(load_known_tag_names(path, default_path))
+    return _TAG_CACHE[key]
+
+
+def is_verified_knots(ua, tags=None):
+    """True when `ua` is in the official release shape AND its (version, knots date, rc)
+    matches a real Knots tag. `tags` is a set of normalised tuples (load_known_tags());
+    None loads the deployed list."""
+    t = ua_tuple(ua)
+    if t is None:
+        return False
+    return t in (load_known_tags() if tags is None else tags)
+
+
+def classify_enforcing(ua, min_version, tags=None):
+    """Official Knots build at or above min_version. An official-SHAPED user agent that
+    matches no release tag is NOT enforcing, however high the version number it claims."""
     if not isinstance(ua, str):
         return False
     m = _OFFICIAL_KNOTS_UA.match(ua)
-    return bool(m) and _version_tuple(m.group("ver")) >= min_version
+    if not m or not _version_tuple(m.group("ver")) >= min_version:
+        return False
+    return is_verified_knots(ua, tags)
 
 
 def canonicalize(ua):
@@ -125,12 +257,15 @@ def parse_policies(text):
     return out
 
 
-def policy_bucket(ua, policies):
+def policy_bucket(ua, policies, tags=None):
     """The id of the highest-activation policy whose enforcing_min_version this node's
     software satisfies, else 'pre'. Exclusive: a node is counted in exactly one bucket.
+    An unverified official-shaped user agent falls to 'pre' like any other fork.
     """
+    if tags is None:
+        tags = load_known_tags()
     for p in sorted(policies, key=lambda x: x["activation"], reverse=True):
-        if classify_enforcing(ua, p["min_version"]):
+        if classify_enforcing(ua, p["min_version"], tags):
             return p["id"]
     return "pre"
 
@@ -212,13 +347,15 @@ def policy_summary(policy):
     return {"id": policy["id"], "name": policy["name"], "short": policy["short"]}
 
 
-def enforcing_versions(uas, min_version):
+def enforcing_versions(uas, min_version, tags=None):
     """Every user agent in uas that classifies as enforcing at min_version, sorted for a
     stable diff between runs."""
-    return sorted(ua for ua in uas if classify_enforcing(ua, min_version))
+    if tags is None:
+        tags = load_known_tags()
+    return sorted(ua for ua in uas if classify_enforcing(ua, min_version, tags))
 
 
-def next_policy_block(policies, max_height, uas):
+def next_policy_block(policies, max_height, uas, tags=None):
     """data.json's next_policy: the epoch that has not activated yet at max_height, with
     the readiness list scored against ITS minimum version over the same user agents the
     sample publishes. None once the last epoch has activated.
@@ -234,7 +371,7 @@ def next_policy_block(policies, max_height, uas):
     out.update({
         "activation": p["activation"],
         "end": p["end"],
-        "enforcing_versions": enforcing_versions(uas, p["min_version"]),
+        "enforcing_versions": enforcing_versions(uas, p["min_version"], tags),
     })
     if p.get("end_time") is not None:
         out["end_time"] = p["end_time"]
@@ -266,16 +403,36 @@ def _run_self_test():
         '{"id":"m180","name":"180d","short":"180d","activation":979920,"end":1005840,'
         '"enforcing_min_version":"29.5.0"}]'
     )
+    # The tag set every classification below is scored against. Passed explicitly so these
+    # checks do not depend on which tags the host happens to have cached, and so the
+    # fixture's invented versions (29.5.0/20270101, 30.0) can be "real" here. The shipped
+    # list is exercised separately, further down.
+    TAGS = tags_from_names([
+        "v29.4.1.knots20260508", "v29.4.1.knots20260508rc4",
+        "v29.4.2.knots20260508", "v29.4.2.knots20260508rc1",
+        "v29.4.3.knots20260508", "v29.5.knots20270101", "v29.5.1.knots20270101",
+        "v30.0.knots20270101",
+    ])
     # bucketing (highest tier satisfied, exclusive)
-    check("29.4.2 -> m45", policy_bucket("/Satoshi:29.4.2/Knots:20260508/", POL), "m45")
-    check("29.4.3 -> m45", policy_bucket("/Satoshi:29.4.3/Knots:20260508/", POL), "m45")
-    check("29.5.0 -> m180", policy_bucket("/Satoshi:29.5.0/Knots:20270101/", POL), "m180")
-    check("30.0 -> m180", policy_bucket("/Satoshi:30.0/Knots:20270101/", POL), "m180")
-    check("29.4.1 -> pre", policy_bucket("/Satoshi:29.4.1/Knots:20260508/", POL), "pre")
+    check("29.4.2 -> m45", policy_bucket("/Satoshi:29.4.2/Knots:20260508/", POL, TAGS), "m45")
+    check("29.4.3 -> m45", policy_bucket("/Satoshi:29.4.3/Knots:20260508/", POL, TAGS), "m45")
+    check("29.5.0 -> m180", policy_bucket("/Satoshi:29.5.0/Knots:20270101/", POL, TAGS), "m180")
+    check("30.0 -> m180", policy_bucket("/Satoshi:30.0/Knots:20270101/", POL, TAGS), "m180")
+    check("29.4.1 -> pre", policy_bucket("/Satoshi:29.4.1/Knots:20260508/", POL, TAGS), "pre")
     check("OracleKnots -> pre",
-          policy_bucket("/OracleKnots:29.5.0/OracleKnots:20270101/", POL), "pre")
+          policy_bucket("/OracleKnots:29.5.0/OracleKnots:20270101/", POL, TAGS), "pre")
     check("comment+trailer -> m45",
-          policy_bucket("/Satoshi:29.4.2(x)/Knots:20260508/Plumb:6/", POL), "m45")
+          policy_bucket("/Satoshi:29.4.2(x)/Knots:20260508/Plumb:6/", POL, TAGS), "m45")
+    # THE regression: an official-SHAPED user agent for a version Knots never released is
+    # not enforcing and does not get a policy bucket, however high the number.
+    check("unreleased 29.9.9 -> pre",
+          policy_bucket("/Satoshi:29.9.9/Knots:20270101/", POL, TAGS), "pre")
+    check("unreleased patch 29.5.2 -> pre",
+          policy_bucket("/Satoshi:29.5.2/Knots:20270101/", POL, TAGS), "pre")
+    check("real version, wrong knots date -> pre",
+          policy_bucket("/Satoshi:29.4.2/Knots:20990101/", POL, TAGS), "pre")
+    check("unverified Plumb build -> pre",
+          policy_bucket("/Satoshi:29.5.2/Knots:20270101/Plumb:18/", POL, TAGS), "pre")
     # canonicalize: the leading -uacomment goes whatever follows it, every following
     # segment survives, and anything else is returned untouched.
     check("canon: comment, Knots last",
@@ -325,8 +482,8 @@ def _run_self_test():
                 "/Satoshi:29.4.1(MiniBolt node)/Knots:20260508/",
                 "/OracleKnots:29.4.2(Forever Money)/OracleKnots:20260508/"):
         check("canon keeps the verdict for %s" % _ua,
-              classify_enforcing(canonicalize(_ua), _version_tuple("29.4.2")),
-              classify_enforcing(_ua, _version_tuple("29.4.2")))
+              classify_enforcing(canonicalize(_ua), _version_tuple("29.4.2"), TAGS),
+              classify_enforcing(_ua, _version_tuple("29.4.2"), TAGS))
     # current_policy by height
     check("h=973440 -> m45", current_policy(POL, 973440)["id"], "m45")
     check("h=979919 -> m45", current_policy(POL, 979919)["id"], "m45")
@@ -372,22 +529,132 @@ def _run_self_test():
     # next_policy_block: what data.json publishes for the countdown. The user-agent set is
     # the union of versions and versions_storage keys, as seed-publish assembles it.
     UAS = ["/Satoshi:29.4.1/Knots:20260508/", "/Satoshi:29.4.2/Knots:20260508/",
-           "/Satoshi:29.5.0/Knots:20270101/", "/OracleKnots:29.5.0/OracleKnots:20270101/"]
-    NB = next_policy_block(POL, 973440, UAS)
+           "/Satoshi:29.5.0/Knots:20270101/", "/OracleKnots:29.5.0/OracleKnots:20270101/",
+           "/Satoshi:29.5.2/Knots:20270101/"]
+    NB = next_policy_block(POL, 973440, UAS, TAGS)
     check("next block id", NB["id"], "m180")
     check("next block activation", NB["activation"], 979920)
     check("next block end", NB["end"], 1005840)
-    # scored at m180's own minimum (29.5.0), so 29.4.2 is NOT ready for it, and the
-    # renamed fork never is
+    # scored at m180's own minimum (29.5.0), so 29.4.2 is NOT ready for it, the renamed fork
+    # never is, and the unreleased 29.5.2 is left out although its number clears the minimum.
     check("next block enforcing", NB["enforcing_versions"], ["/Satoshi:29.5.0/Knots:20270101/"])
     check("next block has no min_version", "min_version" in NB, False)
-    check("next block before any activation", next_policy_block(POL, 900000, UAS)["id"], "m45")
-    check("next block after the last", next_policy_block(POL, 979920, UAS), None)
+    check("next block before any activation", next_policy_block(POL, 900000, UAS, TAGS)["id"], "m45")
+    check("next block after the last", next_policy_block(POL, 979920, UAS, TAGS), None)
     check("current summary", policy_summary(current_policy(POL, 979919)),
           {"id": "m45", "name": "45d", "short": "45d"})
     check("summary of None", policy_summary(None), None)
-    check("enforcing list sorted + filtered", enforcing_versions(UAS, _version_tuple("29.4.2")),
+    check("enforcing list sorted + filtered",
+          enforcing_versions(UAS, _version_tuple("29.4.2"), TAGS),
           ["/Satoshi:29.4.2/Knots:20260508/", "/Satoshi:29.5.0/Knots:20270101/"])
+    # --- tag <-> user-agent normalisation -------------------------------------------
+    check("tag: three components", tag_tuple("v29.5.1.knots20260508"),
+          (29, 5, 1, "20260508", None))
+    check("tag: TWO components mean patch 0", tag_tuple("v29.5.knots20260508"),
+          (29, 5, 0, "20260508", None))
+    check("tag: rc", tag_tuple("v29.4.1.knots20260508rc5"), (29, 4, 1, "20260508", 5))
+    check("tag: old release", tag_tuple("v27.1.knots20240621"), (27, 1, 0, "20240621", None))
+    for _bad in ("v29.3.knots20260507-release-notes", "v0.19.0.1.knots20200104",
+                 "v0.12.0rc5", "v0.14.0.knots20170227.rc2", "29.5.1.knots20260508",
+                 "v29.5.1.knots2026050", "v29.5.1.knots20260508rc", "", None, 7,
+                 "v29.5.1.knots20260508rc123", "v29.5.1.knots20260508 "):
+        check("tag rejected %r" % (_bad,), tag_tuple(_bad), None)
+    check("ua: 29.5.0 keys the two-component tag",
+          ua_tuple("/Satoshi:29.5.0/Knots:20260508/"), (29, 5, 0, "20260508", None))
+    check("ua: 29.5 and 29.5.0 agree",
+          ua_tuple("/Satoshi:29.5/Knots:20260508/") == ua_tuple("/Satoshi:29.5.0/Knots:20260508/"),
+          True)
+    check("ua: comment ignored", ua_tuple("/Satoshi:29.5.1(vanity)/Knots:20260508/"),
+          (29, 5, 1, "20260508", None))
+    check("ua: trailing segments ignored",
+          ua_tuple("/Satoshi:29.5.1/Knots:20260508/Plumb:18/"), (29, 5, 1, "20260508", None))
+    check("ua: PATUM trailer ignored",
+          ua_tuple("/Satoshi:29.5.1/Knots:20260508/PATUM:1.0.7(https://b.x:8443)/Crew/"),
+          (29, 5, 1, "20260508", None))
+    check("ua: rc", ua_tuple("/Satoshi:29.4.1/Knots:20260508rc4/"), (29, 4, 1, "20260508", 4))
+    for _bad in ("/OracleKnots:29.5.1/OracleKnots:20260508/", "/Satoshi:29.5.1/",
+                 "/Fake:1.0/Satoshi:29.5.1/Knots:20260508/", "/GrayersDad:11.16.2026=BLAKE2b/",
+                 "/Satoshi:29.5.1/Knots:20260508.plumb15/", "", None, 7):
+        check("ua not official-shaped %r" % (_bad,), ua_tuple(_bad), None)
+    # the normaliser is what makes the two sides comparable at all
+    check("tag and ua meet", ua_tuple("/Satoshi:29.5.0/Knots:20260508/") ==
+          tag_tuple("v29.5.knots20260508"), True)
+
+    # --- verification ---------------------------------------------------------------
+    check("verified: real release", is_verified_knots("/Satoshi:29.4.2/Knots:20260508/", TAGS), True)
+    check("verified: real release, Plumb trailer",
+          is_verified_knots("/Satoshi:29.4.2/Knots:20260508/Plumb:6/", TAGS), True)
+    check("NOT verified: unreleased patch",
+          is_verified_knots("/Satoshi:29.5.2/Knots:20270101/", TAGS), False)
+    check("NOT verified: wrong knots date",
+          is_verified_knots("/Satoshi:29.4.2/Knots:20990101/", TAGS), False)
+    check("NOT verified: rc that was never tagged",
+          is_verified_knots("/Satoshi:29.4.2/Knots:20260508rc9/", TAGS), False)
+    check("NOT verified: renamed fork",
+          is_verified_knots("/OracleKnots:29.4.2/OracleKnots:20260508/", TAGS), False)
+    check("empty tag set verifies nothing",
+          is_verified_knots("/Satoshi:29.4.2/Knots:20260508/", frozenset()), False)
+    # classify_enforcing: shape AND version AND tag. The version check alone is what the
+    # 29.5.2 fork exploited.
+    _m442 = _version_tuple("29.4.2")
+    check("enforcing: real release", classify_enforcing("/Satoshi:29.4.3/Knots:20260508/", _m442, TAGS), True)
+    check("enforcing: unreleased version is NOT enforcing",
+          classify_enforcing("/Satoshi:29.5.2/Knots:20270101/", _m442, TAGS), False)
+    check("enforcing: unreleased version, Plumb trailer",
+          classify_enforcing("/Satoshi:29.5.2/Knots:20270101/Plumb:18/", _m442, TAGS), False)
+    check("enforcing: below the minimum, real tag",
+          classify_enforcing("/Satoshi:29.4.1/Knots:20260508/", _m442, TAGS), False)
+
+    # --- loading the deployed list ----------------------------------------------------
+    import tempfile as _tf
+
+    def _tagfile(path, names, extra=None):
+        obj = {"fetched": 1, "tags": names}
+        if extra:
+            obj.update(extra)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(obj, f)
+
+    _d = _tf.mkdtemp()
+    try:
+        _cache = os.path.join(_d, "tags.json")
+        _fb = os.path.join(_d, "fallback.json")
+        _tagfile(_fb, ["v29.4.2.knots20260508", "v29.5.knots20260508", "not-a-tag"])
+        check("fallback only (no cache)", load_known_tag_names(_cache, _fb),
+              ["v29.4.2.knots20260508", "v29.5.knots20260508"])
+        _tagfile(_cache, ["v29.5.1.knots20260508", "v29.4.2.knots20260508"])
+        check("cache UNIONed with fallback", load_known_tag_names(_cache, _fb),
+              ["v29.4.2.knots20260508", "v29.5.1.knots20260508", "v29.5.knots20260508"])
+        for _junk in ("{not json", "[]", '{"tags":"v29.5.knots20260508"}', '{"nope":1}'):
+            with open(_cache, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_junk)
+            check("junk cache falls back to the committed list (%s)" % _junk[:12],
+                  load_known_tag_names(_cache, _fb),
+                  ["v29.4.2.knots20260508", "v29.5.knots20260508"])
+        os.remove(_cache)
+        os.remove(_fb)
+        expect_raises("no tag list at all fails closed",
+                      lambda: load_known_tag_names(_cache, _fb))
+        _tagfile(_fb, [])
+        expect_raises("empty tag list fails closed", lambda: load_known_tag_names(_cache, _fb))
+    finally:
+        import shutil as _sh
+        _sh.rmtree(_d)
+    # The list that actually ships beside this module, i.e. what the seed host will use.
+    _live = load_known_tag_names()
+    check("shipped list has the current release", "v29.5.1.knots20260508" in _live, True)
+    check("shipped list has the two-component tag", "v29.5.knots20260508" in _live, True)
+    check("shipped list has no 29.5.2", any(n.startswith("v29.5.2.") for n in _live), False)
+    check("shipped list parses to tuples", len(load_known_tags()), len(_live))
+    check("29.5.1 verified against the shipped list",
+          is_verified_knots("/Satoshi:29.5.1/Knots:20260508/"), True)
+    check("29.5.0 (tag v29.5) verified against the shipped list",
+          is_verified_knots("/Satoshi:29.5.0/Knots:20260508/"), True)
+    check("THE BUG: 29.5.2 is not verified against the shipped list",
+          is_verified_knots("/Satoshi:29.5.2/Knots:20260508/"), False)
+    check("THE BUG: 29.5.2 is not enforcing against the shipped list",
+          classify_enforcing("/Satoshi:29.5.2/Knots:20260508/", _version_tuple("29.4.2")), False)
+
     # validation failures
     expect_raises("empty list", lambda: parse_policies("[]"))
     expect_raises("not a list", lambda: parse_policies('{"id":"x"}'))
@@ -417,8 +684,10 @@ def _run_self_test():
         '{"id":"b","name":"b","short":"b","activation":979920,"end":1050000,"end_time":1819756800,'
         '"enforcing_min_version":"29.5.0"}'))
     check("end_time parsed", _timed[1]["end_time"], 1819756800)
-    check("end_time in next_policy", next_policy_block(_timed, 975000, [])["end_time"], 1819756800)
-    check("no end_time key when absent", "end_time" in next_policy_block(_timed, 970000, []), False)
+    check("end_time in next_policy",
+          next_policy_block(_timed, 975000, [], TAGS)["end_time"], 1819756800)
+    check("no end_time key when absent",
+          "end_time" in next_policy_block(_timed, 970000, [], TAGS), False)
     expect_raises("string end_time", lambda: parse_policies(
         '[{"id":"a","name":"a","short":"a","activation":973440,"end":979920,"end_time":"2027",'
         '"enforcing_min_version":"29.4.2"}]'))

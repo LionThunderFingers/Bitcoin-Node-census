@@ -11,7 +11,10 @@ browser. Two separate measurements on one UTC-day axis, never merged:
             "other"), as percentages that sum to 100.0.
 Eras start on the UTC day a FINAL official Knots release was first seen by the census (from
 releases.json; release candidates and builds already running when the census began are
-excluded); each era gets its weighted average and per-block mean.
+excluded); each era gets its weighted average and per-block mean. "Official" means the
+version and knots date match a real tag in github.com/bitcoinknots/bitcoin, not merely that
+the user agent is in the release shape: one node claiming an unreleased version used to be
+enough to create a release marker, a version band and an era boundary out of nothing.
 The partial UTC day of the newest block is never a daily point; `last24h` is its own figure.
 Every time reference is the newest block's time, never the wall clock, so the same inputs
 always give the same output. The cache is treated as untrusted input and re-validated here.
@@ -38,6 +41,12 @@ import re
 import stat
 import sys
 from datetime import date, timedelta
+
+try:
+    from policy_model import is_verified_knots, load_known_tags, ua_tuple
+except ImportError:  # running from another directory
+    sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
+    from policy_model import is_verified_knots, load_known_tags, ua_tuple
 
 _DAY = 86400
 _EPOCH = date(1970, 1, 1)
@@ -309,10 +318,21 @@ def census_samples(lines):
     return out, (samples[0][0] if samples else None)
 
 
-def ua_group(ua):
-    """"Plumb" (anywhere in the user agent), else the first X.Y.Z version token, else None."""
+def ua_group(ua, tags=None):
+    """"Plumb" (anywhere in the user agent), else the first X.Y.Z version token, else None.
+    None folds into "other" in build().
+
+    An official-SHAPED /Satoshi:X.Y.Z/Knots:DATE/ that matches no real Knots tag returns
+    None: a fork advertising a version Knots never released must not get a version band of
+    its own, nor be added to a real release's band. Plumb is still decided first -- a Plumb
+    wrapper is identified by its own token, not by a release claim, and that behaviour is
+    deliberately unchanged.
+    """
     if _PLUMB.search(ua):
         return "Plumb"
+    if ua_tuple(ua) is not None and not is_verified_knots(
+            ua, load_known_tags() if tags is None else tags):
+        return None
     m = _UA_VERSION.search(ua)
     return m.group(1) if m else None
 
@@ -348,11 +368,20 @@ def _tenths(counts, groups):
     return [v / 10.0 for v in fl]
 
 
-def release_markers(releases, first_ts):
+def release_markers(releases, first_ts, tags=None):
     """[{"v": version, "ts": first_ts}], oldest first, for final official Knots builds
     (/Satoshi:X.Y.Z/Knots:DATE/: no release candidates, no Plumb or renamed builds), earliest
     sighting per version. A build first seen within an hour of the first census sample was
-    already running when the census began, so it is not a release event and is skipped."""
+    already running when the census began, so it is not a release event and is skipped.
+
+    The shape is not enough: the version and knots date must also match a real tag in
+    github.com/bitcoinknots/bitcoin. A single node advertising /Satoshi:29.5.2/Knots:20260508/
+    otherwise created a "29.5.2" marker, a "29.5.2" version band and a whole spam era dated
+    from the day that one node appeared. gen_releases.py already drops such rows, so this is
+    belt and braces -- it also protects a releases.json written by an older publisher.
+    """
+    if tags is None:
+        tags = load_known_tags()
     best = {}
     for r in releases if isinstance(releases, list) else []:
         if not isinstance(r, dict):
@@ -360,6 +389,8 @@ def release_markers(releases, first_ts):
         ua, ts = r.get("ua"), r.get("first_ts")
         m = _FINAL_UA.fullmatch(ua) if isinstance(ua, str) else None
         if not m or not _is_int(ts) or ts <= 0:
+            continue
+        if not is_verified_knots(ua, tags):
             continue
         if first_ts is not None and ts <= first_ts + 3600:
             continue
@@ -389,7 +420,9 @@ def build_eras(byday, first, last, markers):
     return eras
 
 
-def build(cache_dir, census_lines, releases=None):
+def build(cache_dir, census_lines, releases=None, tags=None):
+    if tags is None:
+        tags = load_known_tags()
     blocks, gv = load_cache(cache_dir)
     latest = _newest(blocks) if blocks else None
     byday = blocks_by_day(blocks)
@@ -417,10 +450,10 @@ def build(cache_dir, census_lines, releases=None):
         if d in samples:
             c = {}
             for ua, n in samples[d].items():
-                g = ua_group(ua)
+                g = ua_group(ua, tags)
                 c[g] = c.get(g, 0) + n
             day_counts[d] = c
-    marks = release_markers(releases, first_ts)
+    marks = release_markers(releases, first_ts, tags)
     for m in marks:
         m["day"] = m["ts"] // _DAY
     marks = [m for m in marks if first <= m["day"] <= last]
@@ -465,7 +498,17 @@ def build(cache_dir, census_lines, releases=None):
 def _run_self_test():
     import shutil
     import tempfile
+    from policy_model import tags_from_names
     failed = 0
+
+    # The tag set every check below is scored against, passed explicitly so the fixtures do
+    # not depend on which tags the host has cached. 29.5.2 and 29.5.3 are deliberately NOT
+    # in it: they are the made-up versions the guard exists for.
+    TAGS = tags_from_names([
+        "v29.1.knots20260508", "v29.4.1.knots20260508", "v29.5.knots20260508",
+        "v29.5.knots20260601", "v29.5.1.knots20260508", "v29.5.1.knots20260508rc1",
+        "v29.6.knots20260508",
+    ])
 
     def check(label, got, want):
         nonlocal failed
@@ -510,12 +553,26 @@ def _run_self_test():
         check("last24h empty", last_24h([]), None)
 
     def test_grouping_and_rounding():
-        check("plain version", ua_group("/Satoshi:29.5.1/Knots:20260508/"), "29.5.1")
-        check("rc folds into its version", ua_group("/Satoshi:29.5.1/Knots:20260508rc1/"), "29.5.1")
-        check("plumb anywhere wins", ua_group("/Satoshi:29.5.1/Knots:20260508/Plumb:14/"), "Plumb")
-        check("plumb, case-insensitive", ua_group("/OracleKnots:29.5.0/x.PLUMB12/"), "Plumb")
-        check("date-like token is not a version", ua_group("/GrayersDad:11.16.2026=BLAKE2b/"), None)
-        check("no version at all", ua_group("/btcwire:1.0/"), None)
+        check("plain version", ua_group("/Satoshi:29.5.1/Knots:20260508/", TAGS), "29.5.1")
+        check("rc folds into its version", ua_group("/Satoshi:29.5.1/Knots:20260508rc1/", TAGS),
+              "29.5.1")
+        check("plumb anywhere wins", ua_group("/Satoshi:29.5.1/Knots:20260508/Plumb:14/", TAGS),
+              "Plumb")
+        check("plumb, case-insensitive", ua_group("/OracleKnots:29.5.0/x.PLUMB12/", TAGS), "Plumb")
+        check("date-like token is not a version",
+              ua_group("/GrayersDad:11.16.2026=BLAKE2b/", TAGS), None)
+        check("no version at all", ua_group("/btcwire:1.0/", TAGS), None)
+        # An official-SHAPED user agent for a version Knots never released gets no group of
+        # its own and is NOT added to a real release's group: None folds into "other".
+        check("unreleased version -> other", ua_group("/Satoshi:29.5.2/Knots:20260508/", TAGS), None)
+        check("real version, wrong knots date -> other",
+              ua_group("/Satoshi:29.5.1/Knots:20990101/", TAGS), None)
+        check("untagged rc -> other", ua_group("/Satoshi:29.5.1/Knots:20260508rc9/", TAGS), None)
+        # Plumb is still decided first, verified base or not: unchanged behaviour.
+        check("unreleased version with a Plumb token is still Plumb",
+              ua_group("/Satoshi:29.5.2/Knots:20260508/Plumb:18/", TAGS), "Plumb")
+        check("empty tag set groups no official build",
+              ua_group("/Satoshi:29.5.1/Knots:20260508/", frozenset()), None)
         check("tenths sum to 100.0", _tenths({"a": 1, "b": 1, "c": 1}, ["a", "b", "c"]),
               [33.4, 33.3, 33.3])
         check("tenths, missing group", _tenths({"a": 3}, ["a", "b"]), [100.0, 0.0])
@@ -537,12 +594,18 @@ def _run_self_test():
             {"ua": "/Satoshi:29.5.1/Knots:20260508/", "first_ts": D0 + 4 * _DAY},
             {"ua": "/Satoshi:29.5.2/Knots:20260508/", "first_ts": True},
             {"ua": 7, "first_ts": D0 + _DAY}, "junk", {"ua": "/Satoshi:29.5.3/Knots:20260508/"},
+            # Properly typed, in the final release shape, later than every real marker --
+            # and for a version Knots never released. THE row that used to mint an era.
+            {"ua": "/Satoshi:29.5.2/Knots:20260508/", "first_ts": D0 + 5 * _DAY},
+            {"ua": "/Satoshi:29.5.1/Knots:20990101/", "first_ts": D0 + 5 * _DAY},  # wrong date
         ]
-        got = release_markers(rel, D0 + 100)
+        got = release_markers(rel, D0 + 100, TAGS)
         check("finals only, once each", [(m["v"], m["ts"]) for m in got],
               [("29.5.0", D0 + 2 * _DAY + 5), ("29.5.1", D0 + 4 * _DAY)])
-        check("not a list", release_markers({"a": 1}, D0), [])
-        check("no first sample known", [m["v"] for m in release_markers(rel[:1], None)], ["29.4.1"])
+        check("no marker for an unreleased version", [m["v"] for m in got].count("29.5.2"), 0)
+        check("not a list", release_markers({"a": 1}, D0, TAGS), [])
+        check("no first sample known", [m["v"] for m in release_markers(rel[:1], None, TAGS)], ["29.4.1"])
+        check("no tags -> no markers at all", release_markers(rel, D0 + 100, frozenset()), [])
 
     def test_full_build():
         d = tempfile.mkdtemp()
@@ -578,7 +641,7 @@ def _run_self_test():
                    {"ua": U["x0"], "first_ts": D0 + 2 * _DAY + 1},
                    {"ua": "/Satoshi:29.5.1/Knots:20260508/", "first_ts": D0 + 4 * _DAY + 1},
                    {"ua": "/Satoshi:29.6.0/Knots:20260508/", "first_ts": D0 + 6 * _DAY + 1}]
-            out = build(d, cen, rel)
+            out = build(d, cen, rel, TAGS)
             check("six complete days", [r["d"] for r in out["days"]], [_iso(20000 + i) for i in range(6)])
             check("first day is partial", out["first_partial"], True)
             check("weighted/mean/blocks", [(r["w"], r["m"], r["n"]) for r in out["days"]][:3],
@@ -600,12 +663,34 @@ def _run_self_test():
                    ("29.5.1", _iso(20004), _iso(20005), 15.0, 10.0, 4)])
             check("last24h from newest block", out["last24h"]["blocks"], 1 + 2)
             # no releases at all: one era over every day
-            out2 = build(d, cen)
+            out2 = build(d, cen, None, TAGS)
             check("no releases -> one era", [(e["name"], e["n"]) for e in out2["eras"]], [("all days", 12)])
             check("no releases -> no markers", out2["releases"], [])
+            # ---- end to end: one node claiming a version Knots never released ----------
+            # Exactly the live 29.5.2 case. Before the tag check this added a "29.5.2" band,
+            # a "29.5.2" release marker on day 20005 and a "29.5.2" era that swallowed the
+            # tail of the series. Everything else must be byte-identical to the run above.
+            FAKE = "/Satoshi:29.5.2/Knots:20260508/"
+            cen_f = cen[:-2] + [line(D0 + 5 * _DAY + 1, {U["x1"]: 2, FAKE: 1}), cen[-1]]
+            rel_f = rel + [{"ua": FAKE, "first_ts": D0 + 5 * _DAY + 1}]
+            outf = build(d, cen_f, rel_f, TAGS)
+            check("fake release: no band", "29.5.2" in outf["groups"], False)
+            check("fake release: groups unchanged", outf["groups"], out["groups"])
+            check("fake release: no marker", outf["releases"], out["releases"])
+            check("fake release: eras unchanged",
+                  [(e["name"], e["start"], e["end"]) for e in outf["eras"]],
+                  [(e["name"], e["start"], e["end"]) for e in out["eras"]])
+            # its one node is still COUNTED, in "other": the shares stay honest about the
+            # population, they just do not call it a release.
+            fv = {r["d"]: r.get("s") for r in outf["days"]}
+            check("fake release: counted in other", fv[_iso(20005)], [0.0, 66.7, 0.0, 33.3])
+            check("fake release: node count includes it",
+                  [r.get("c") for r in outf["days"]][5], 3)
+            check("fake release: day shares still sum to 100",
+                  all(abs(sum(s) - 100.0) < 1e-9 for s in fv.values() if s), True)
             # missing block day inside the range stays a gap, not a zero
             write_batch(d, 0, [b for b in bl if b["time"] // _DAY != 20003], lo=0, hi=999)
-            gap = [r for r in build(d, cen, rel)["days"] if r["d"] == _iso(20003)][0]
+            gap = [r for r in build(d, cen, rel, TAGS)["days"] if r["d"] == _iso(20003)][0]
             check("empty day is a gap", gap, {"d": _iso(20003), "n": 0})
         finally:
             shutil.rmtree(d)
@@ -613,14 +698,14 @@ def _run_self_test():
     def test_no_cache():
         d = tempfile.mkdtemp()
         try:
-            out = build(d, [])
+            out = build(d, [], None, TAGS)
             check("no cache days", out["days"], [])
             check("no cache eras", (out["eras"], out["releases"], out["groups"]), ([], [], []))
             check("no cache latest", out["latest_block"], None)
             check("no cache last24h", out["last24h"], None)
-            check("missing dir ok", build(os.path.join(d, "nope"), [])["days"], [])
+            check("missing dir ok", build(os.path.join(d, "nope"), [], None, TAGS)["days"], [])
             write_batch(d, 5, [])
-            check("empty batch ok", build(d, [])["latest_block"], None)
+            check("empty batch ok", build(d, [], None, TAGS)["latest_block"], None)
         finally:
             shutil.rmtree(d)
 
@@ -629,9 +714,9 @@ def _run_self_test():
         try:
             for bad in ["<b>x</b>", "v1\n", "", "a" * 65]:
                 write_state(d, bad)
-                check("gv rejected %r" % bad[:8], build(d, [])["grader_version"], None)
+                check("gv rejected %r" % bad[:8], build(d, [], None, TAGS)["grader_version"], None)
             write_state(d, "v29.5.1.knots20260508.plumb15+g2")
-            check("gv accepted", build(d, [])["grader_version"],
+            check("gv accepted", build(d, [], None, TAGS)["grader_version"],
                   "v29.5.1.knots20260508.plumb15+g2")
         finally:
             shutil.rmtree(d)
@@ -723,7 +808,7 @@ def _run_self_test():
             bl[3].pop("sewage_by_kind", None)                            # block 1 not -> partial
             bl.append(blk(500, D0 + 4 * _DAY + 5, 0.0, 1000))            # newest, unmapped
             write_batch(d, 0, bl, lo=0, hi=999)
-            out = build(d, [])
+            out = build(d, [], None, TAGS)
             rows = {r["d"]: r for r in out["days"]}
             ty = out["types"]
             check("types: top 6 by weight + unknown + other",
@@ -744,7 +829,7 @@ def _run_self_test():
             # no maps at all
             plain = [{k: v for k, v in b.items() if k != "sewage_by_kind"} for b in bl]
             write_batch(d, 0, plain, lo=0, hi=999)
-            o2 = build(d, [])
+            o2 = build(d, [], None, TAGS)
             check("no maps -> types []", o2["types"], [])
             check("no maps -> no t anywhere", any("t" in r for r in o2["days"]) or "t" in o2["last24h"], False)
             # only the last two complete days have maps, newest block mapped: last24h.t present
@@ -753,7 +838,7 @@ def _run_self_test():
                 if b["time"] >= D0 + 3 * _DAY:
                     b["sewage_by_kind"] = {"x_type": 100} if b["height"] != 500 else {}
             write_batch(d, 0, part, lo=0, hi=999)
-            o3 = build(d, [])
+            o3 = build(d, [], None, TAGS)
             check("recent-only maps: one type", o3["types"], ["x_type"])
             check("recent-only maps: last24h.t present", o3["last24h"].get("t"), [_pct(200 / 3000)])
             check("recent-only maps: older days plain", [("t" in r) for r in o3["days"]],
@@ -764,19 +849,19 @@ def _run_self_test():
                 if b["height"] == 101 + 4 * 3:
                     b["sewage_by_kind"] = {"BAD": 1}
             write_batch(d, 0, bad, lo=0, hi=999)
-            o4 = build(d, [])
+            o4 = build(d, [], None, TAGS)
             check("invalid map -> day loses t", [("t" in r) for r in o4["days"]][3], False)
             check("invalid map -> block still counted", o4["days"][3]["n"], 2)
             ov = [dict(b) for b in part]
             ov[-3]["sewage_by_kind"] = {"x_type": 2000}                  # > block weight
             write_batch(d, 0, ov, lo=0, hi=999)
-            check("map over block weight dropped", "t" in build(d, [])["days"][3], False)
+            check("map over block weight dropped", "t" in build(d, [], None, TAGS)["days"][3], False)
             # a real type named "other" is folded, and unknown outside the top 6 still wins a slot
             fo = [dict(b) for b in plain]
             for b in fo:
                 b["sewage_by_kind"] = {"other": 10, "unknown": 1, "p": 9, "q": 8, "r": 7, "s": 6, "t": 5, "u": 4}
             write_batch(d, 0, fo, lo=0, hi=999)
-            o5 = build(d, [])
+            o5 = build(d, [], None, TAGS)
             check("unknown kept below the cut, other folds", o5["types"],
                   ["p", "q", "r", "s", "t", "unknown", "other"])
             row = o5["days"][0]
@@ -789,7 +874,7 @@ def _run_self_test():
                     m["spike"] = 400
                 b["sewage_by_kind"] = m
             write_batch(d, 0, sp, lo=0, hi=999)
-            o6 = build(d, [])
+            o6 = build(d, [], None, TAGS)
             check("spike type gets a band, ranked first", o6["types"][0], "spike")
             check("max 6 named + other", (len(o6["types"]), o6["types"][-1]), (7, "other"))
             check("spike share on its day", o6["days"][2]["t"][0], _pct(800 / 2000))
@@ -798,14 +883,14 @@ def _run_self_test():
             for b in ol:
                 b["sewage_by_type"] = {"a": 10}
             write_batch(d, 0, ol, lo=0, hi=999)
-            oo = build(d, [])
+            oo = build(d, [], None, TAGS)
             check("old sewage_by_type ignored", (oo["types"], "t" in oo["days"][0]), ([], False))
             # real cesspool ids use hyphens
             hy = [dict(b) for b in plain]
             for b in hy:
                 b["sewage_by_kind"] = {"fake-multisig-padded": 30, "fake-multisig": 20, "unknown": 5}
             write_batch(d, 0, hy, lo=0, hi=999)
-            o7 = build(d, [])
+            o7 = build(d, [], None, TAGS)
             check("hyphenated ids kept as bands", o7["types"], ["fake-multisig-padded", "fake-multisig", "unknown"])
             check("hyphenated ids carry t", "t" in o7["days"][0], True)
         finally:
