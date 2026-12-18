@@ -150,7 +150,7 @@ have always used. Both sets are published side by side; consumers can keep readi
 | `networks_recent` | `{tor,i2p,ipv4,ipv6}` over the polled set. Sums to `b2b_polled_recently`. |
 | `heights_recent` | `{tip,near,day,behind}` over the polled set, same bucket boundaries and same `max_height` reference as `h_*`. Sums to `b2b_polled_recently`. |
 | `heights_by_version_recent` | the same four buckets per user agent. Each bucket sums across user agents to `heights_recent`. |
-| `uptime30d_recent` | `{p99,p90,p50,low}` over the polled set, from the dump's `%(30d)` column: at least 99%, 90 to 99, 50 to 90, under 50. Sums to `b2b_polled_recently`. |
+| `uptime7d_recent` | `{p99,p90,p50,low}` over the polled set, from the dump's `%(7d)` column (`$7`): at least 99%, 90 to 99, 50 to 90, under 50. Sums to `b2b_polled_recently`. Not `%(30d)`: that column is depressed for the whole population at once by seeder restarts and by the rule that time before an address was first known counts as downtime, so on live data no node reaches 99% and the bands carry no signal. |
 | `answered_recent_all` | rows of **any** chain whose `lastSuccess` is inside the same freshness window. The denominator for the page's "BLAKE2b share of what answered" tile. |
 | `answered_30d_all` | rows of any chain whose `lastSuccess` is inside 30 days. |
 
@@ -173,8 +173,9 @@ including them in the buckets costs nothing and changing the reference would gai
 | `b2b_polled_recently` | the polled-set count at that sample, when the sample published one. |
 | `nodes` | the series the page plots: `b2b_polled_recently`, falling back to `b2b_reachable`. |
 | `nodes_basis` | `"recent"` or `"reachable"`, so a consumer can see where the basis changed. |
-| `net` | `{tor,i2p,ipv4,ipv6}` at that sample; omitted when the sample published neither split. |
-| `net_basis` | `"recent"` (from `networks_recent`) or `"good"` (from `networks`). |
+| `net_good` | `{tor,i2p,ipv4,ipv6}` over the rated-good set (from `networks`); omitted when the sample has none. Sums to `b2b_reachable`. |
+| `net_recent` | the same four keys over the polled set (from `networks_recent`); omitted when the sample has none. Sums to `b2b_polled_recently`. |
+| `crawler_change` | `true` on the one sample where `total` more than tripled against the previous sample, i.e. the crawler was replaced or restarted from an empty address table. Absent otherwise. |
 | `storage` | `{archival,pruned,other}` at that sample; omitted when absent. Always on the polled basis -- the seeder never rates a pruned node good, so this split has never had a narrower one. |
 
 `policy-history.json` points, from `gen_policy_history.py`:
@@ -210,3 +211,19 @@ already in the official shape. A renamed fork such as `/OracleKnots:29.5.1/...` 
 through to a bare version-token search and land inside the real `29.5.1` band; it is now
 counted in `other`, where it belongs. Historical `s` values for a band can therefore differ
 slightly from what was published before this deploy.
+
+### Both populations, not one spliced series
+
+`history.json` publishes `net_good` and `net_recent` side by side rather than one
+pre-chosen series, and the node counts are already both there as `b2b_reachable` and
+`b2b_polled_recently`. The page needs both because it draws exactly ONE population across a
+whole chart and only switches to the wider one once that one has at least a week of its own
+samples (168 hourly, or 7 daily for the spam band). A series spliced here would hand the
+page a step it cannot undo.
+
+This matters in practice: at the time of writing, `networks_recent` existed on a single
+sample, and a chart that preferred it per point drew fifty days of rated-good data followed
+by one point on the wider basis -- a vertical cliff at the right-hand edge that looked like
+Tor losing eleven points of share in an hour. `nodes` / `nodes_basis` remain published as a
+convenience ("the best count available at this sample") for readers who want one number per
+point, but the page does not use them to choose a basis.

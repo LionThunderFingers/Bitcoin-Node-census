@@ -443,7 +443,7 @@ L1 = {"ts": 1000000000, "dump_ts": 1000000000, "total": 100, "reachable": 50,
       "h_tip": 40, "h_near": 0, "h_day": 0, "h_behind": 0,
       "versions": {A: 40},
       "heights_by_version": {A: {"tip": 40, "near": 0, "day": 0, "behind": 0}}}
-L2 = {"ts": 1000003600, "dump_ts": 1000003600, "total": 120, "reachable": 60,
+L2 = {"ts": 1000003600, "dump_ts": 1000003600, "total": 400, "reachable": 60,
       "b2b": 70, "b2b_reachable": 50, "max_height": 986100,
       "storage_archival": 50, "storage_pruned": 20, "storage_other": 0,
       "b2b_poll_age_median": 100, "b2b_poll_age_p90": 200, "b2b_poll_age_max": 300,
@@ -456,7 +456,7 @@ L2 = {"ts": 1000003600, "dump_ts": 1000003600, "total": 120, "reachable": 60,
       "versions_storage": {A: {"archival": 30, "pruned": 12, "other": 0},
                            B: {"archival": 20, "pruned": 8, "other": 0}},
       "b2b_answered_1d": 75, "b2b_answered_7d": 80, "b2b_answered_30d": 85}
-L3 = {"ts": 1000007200, "dump_ts": 1000007200, "total": 200, "reachable": 80,
+L3 = {"ts": 1000007200, "dump_ts": 1000007200, "total": 2000, "reachable": 80,
       "b2b": 90, "b2b_reachable": 60, "max_height": 986200,
       "storage_archival": 60, "storage_pruned": 40, "storage_other": 0,
       "b2b_poll_age_median": 100, "b2b_poll_age_p90": 200, "b2b_poll_age_max": 300,
@@ -549,15 +549,28 @@ check("nodes basis per point", [p["nodes_basis"] for p in h],
       ["reachable", "recent", "recent"])
 check("nodes >= b2b_reachable on every point",
       all(p["nodes"] >= p["b2b_reachable"] for p in h), True)
-# net: absent on L1, the good-set split on L2, the polled split on L3.
-check("no net on the ancient point", "net" in h[0], False)
-check("no net_basis on the ancient point", "net_basis" in h[0], False)
-check("net basis per point", [p.get("net_basis") for p in h], [None, "good", "recent"])
-check("L2 net sums to b2b_reachable", sum(h[1]["net"].values()), h[1]["b2b_reachable"])
-check("L3 net sums to b2b_polled_recently",
-      sum(h[2]["net"].values()), h[2]["b2b_polled_recently"])
-check("net always has the four known keys",
-      all(sorted(p["net"]) == ["i2p", "ipv4", "ipv6", "tor"] for p in h if "net" in p), True)
+# net: both bases are published side by side so the page can draw ONE of them for the whole
+# chart. L1 has neither, L2 only the good-set split, L3 both.
+check("no net on the ancient point",
+      [("net_good" in h[0]), ("net_recent" in h[0])], [False, False])
+check("net_good per point", [("net_good" in p) for p in h], [False, True, True])
+check("net_recent per point", [("net_recent" in p) for p in h], [False, False, True])
+check("the pre-spliced net field is gone",
+      any(("net" in p or "net_basis" in p) for p in h), False)
+check("L2 net_good sums to b2b_reachable",
+      sum(h[1]["net_good"].values()), h[1]["b2b_reachable"])
+check("L3 net_good still sums to b2b_reachable",
+      sum(h[2]["net_good"].values()), h[2]["b2b_reachable"])
+check("L3 net_recent sums to b2b_polled_recently",
+      sum(h[2]["net_recent"].values()), h[2]["b2b_polled_recently"])
+check("both net fields always have the four known keys",
+      all(sorted(p[k]) == ["i2p", "ipv4", "ipv6", "tor"]
+          for p in h for k in ("net_good", "net_recent") if k in p), True)
+# crawler_change: `total` goes 100 -> 400 -> 2000, so BOTH steps more than triple. Only
+# the first is flagged: a changeover is one event and the refilling table keeps tripling
+# for hours after it, which is what the quiet window exists to swallow.
+check("crawler change flagged on the first jump only",
+      [("crawler_change" in p) for p in h], [False, True, False])
 # storage: absent on L1, present and summing to the polled count after that.
 check("no storage on the ancient point", "storage" in h[0], False)
 check("storage on the two newer points",
@@ -866,29 +879,31 @@ for line in lines:
     # Every field below is new. The five above keep their names, their populations and their
     # meanings, so an existing reader of history.json sees no change at all.
     #
-    # Each series records the POPULATION it was measured over, per point, because the seed
-    # started publishing the recently-polled views partway through the series: a chart that
-    # silently splices the two would show a step and read as a change in the network. The
-    # page draws the step as a marked basis change instead. Same pattern, and same reason, as
-    # nodes_peak_basis / nodes_now_basis in releases.json.
+    # Each series publishes BOTH populations side by side, per point, rather than one
+    # pre-spliced series. The seed started publishing the recently-polled views partway
+    # through, so a series spliced here would hand the page a step it cannot undo, and a
+    # brand-new basis with a single sample in it would be drawn as a vertical jump. Giving
+    # the page both lets it draw ONE basis for the whole chart and switch only once the
+    # newer one has enough history to be worth switching to. Same reason as
+    # nodes_peak_basis / nodes_now_basis in releases.json, carried one step further.
 
-    # 1. Nodes over time. b2b_polled_recently where the sample has it, else b2b_reachable
-    #    (the rated-good count, which excludes pruned nodes, so the line steps UP at the
-    #    changeover). nodes is the series to draw; nodes_basis says which it is.
+    # 1. Nodes over time. Both counts are already published above: b2b_reachable is the
+    #    rated-good count and b2b_polled_recently the wider polled one, so the page needs no
+    #    extra field to choose. nodes / nodes_basis stay as a convenience series -- the best
+    #    count available at each sample -- for readers who just want one number per point.
     recent = as_int(rec.get("b2b_polled_recently"))
     point["b2b_polled_recently"] = recent
     point["nodes"] = recent if recent > 0 else point["b2b_reachable"]
     point["nodes_basis"] = "recent" if recent > 0 else "reachable"
 
-    # 2. Network mix. networks_recent over the polled set where published, else the older
-    #    networks over the rated-good set. Omitted entirely -- not zero-filled -- when the
-    #    sample carries neither, so the page can tell "not measured" from "none".
-    for field, basis in (("networks_recent", "recent"), ("networks", "good")):
+    # 2. Network mix, published under BOTH bases so the page can pick one and keep it:
+    #    net_recent over the polled set, net_good over the older rated-good set. Each is
+    #    omitted -- not zero-filled -- when the sample does not carry it, so the page can
+    #    tell "not measured" from "none".
+    for field, out in (("networks_recent", "net_recent"), ("networks", "net_good")):
         raw = rec.get(field)
         if isinstance(raw, dict) and raw:
-            point["net"] = {k: as_int(raw.get(k)) for k in ("tor", "i2p", "ipv4", "ipv6")}
-            point["net_basis"] = basis
-            break
+            point[out] = {k: as_int(raw.get(k)) for k in ("tor", "i2p", "ipv4", "ipv6")}
 
     # 3. Archival vs pruned. Only over the recently-polled population -- there has never been
     #    another basis for it, because the seeder never rates a pruned node good -- so there
@@ -898,7 +913,40 @@ for line in lines:
                             "pruned": as_int(rec.get("storage_pruned")),
                             "other": as_int(rec.get("storage_other"))}
 
+    point["_total"] = as_int(rec.get("total"))
     points.append(point)
+
+# ---- crawler changeovers ----
+# A crawl table does not grow several-fold in one hour. When `total` -- every address the
+# crawler has ever been handed -- more than triples between two consecutive samples, the
+# crawler behind the series was replaced or started again from an empty table, and the node
+# counts either side of that point were measured by different instruments.
+#
+# This really happened: on 2026-09-27 total went 9,259 -> 78,642 in one sample and settled
+# near 200,000 over the next eight hours, while b2b momentarily FELL from 414 to 259. The
+# node count rose from about 330 to about 1,280 across it, which reads as explosive growth
+# and is nothing of the kind. The page draws a marked line there rather than letting the
+# step pass as network growth.
+#
+# Detected here, not in the browser, because this is the only place with the whole series;
+# published as a flag so the page never has to hardcode a date.
+#
+# A changeover is ONE event even though the empty table keeps refilling several-fold for
+# hours afterwards, so a flag suppresses further flags for a day. Without that the single
+# 2026-09-27 replacement marks three separate points and the chart grows a picket fence.
+CRAWLER_JUMP = 3.0
+CRAWLER_QUIET = 24
+prev_total = 0
+quiet = 0
+for point in points:
+    total = point.pop("_total", 0)
+    if quiet > 0:
+        quiet -= 1
+    elif prev_total > 0 and total > prev_total * CRAWLER_JUMP:
+        point["crawler_change"] = True
+        quiet = CRAWLER_QUIET
+    if total > 0:
+        prev_total = total
 
 if points:
     sys.stdout.write(json.dumps(points, separators=(",", ":")) + "\n")
