@@ -44,6 +44,17 @@ GIT_EMAIL="${GIT_EMAIL:-seed-publish@localhost}"
 # segment, git/dev builds (/Knots:20260508-abc1234/), and anything malformed. The page
 # shows OracleKnots as an unverified third-party build, never as enforcing.
 #
+# The SHAPE is not enough. Since the 29.5.2 incident the version and knots date must also
+# match a real tag in github.com/bitcoinknots/bitcoin: one pruned node advertising
+# /Satoshi:29.5.2/Knots:20260508/, a version Knots has never released, was classified
+# ENFORCING, given a releases.json row, and given a release marker, a version band and a
+# spam era in spam-share.json -- and every hourly run recreated all of it after the rows
+# were deleted by hand. The tag list is the committed tools/knots-tags.default.json UNIONed
+# with the hourly cache knots-tags-fetch writes ($KNOTS_TAGS_CACHE, default
+# /var/lib/census-knots-tags/tags.json), so a fetch outage can only ever fail to recognise
+# a release cut AFTER the deploy -- it can never un-verify one that already verified. The
+# effective list is published as knots-releases.json so the page classifies identically.
+#
 # enforcing_versions in data.json is GENERATED from this classifier (every user agent
 # in the published sample that classifies as enforcing), so the page's exact-string
 # lookup keeps working with no change to census.js.
@@ -88,6 +99,8 @@ from policy_model import (  # noqa: F401
     classify_enforcing, canonicalize, parse_policies, current_policy,
     next_policy, next_policy_block, policy_summary, enforcing_versions,
     merge_versions_storage, storage_total,
+    is_verified_knots, load_known_tags, load_known_tag_names, tags_from_names,
+    tag_tuple, ua_tuple,
 )
 PY
 
@@ -219,13 +232,28 @@ CASES = [
     ("/Satoshi:29.4.2/Knots:20260508/Plumb:6/", True),
     ("/Satoshi:29.4.2/Knots:20260508/PATUM:1.0.1(https://b.pyblock.xyz:8443)/PyBLOCK Crew/", True),
     ("/Satoshi:29.4.1/Knots:20260508/Plumb:6/", False),
-    # newer versions
-    ("/Satoshi:29.4.3/Knots:20260508rc1/", True),
-    ("/Satoshi:29.5.0/Knots:20270101/", True),
-    ("/Satoshi:30.0/Knots:20270101/", True),
-    ("/Satoshi:30.0.0/Knots:20270101/", True),
-    ("/Satoshi:29.10.0/Knots:20270101/", True),   # numeric, not string, comparison
-    ("/Satoshi:29.4/Knots:20260508/", False),     # 29.4 means 29.4.0
+    # newer versions, every one of them a real tag
+    ("/Satoshi:29.4.3/Knots:20260508/", True),
+    ("/Satoshi:29.5.0/Knots:20260508/", True),    # the node's form of the tag v29.5.knots...
+    ("/Satoshi:29.5/Knots:20260508/", True),      # the same release, two-component
+    ("/Satoshi:29.5.1/Knots:20260508/", True),
+    ("/Satoshi:29.5.1/Knots:20260508rc1/", True),
+    ("/Satoshi:29.5.1/Knots:20260508/Plumb:18/", True),
+    ("/Satoshi:29.4/Knots:20260508/", False),     # 29.4 means 29.4.0, below the minimum
+    # --- official SHAPE, no such release: the 29.5.2 incident -------------------------
+    # Knots has never released 29.5.2. One node advertising it used to be classified
+    # enforcing and published as a release; the tag check is what stops that.
+    ("/Satoshi:29.5.2/Knots:20260508/", False),
+    ("/Satoshi:29.5.2/Knots:20260508/Plumb:18/", False),
+    ("/Satoshi:29.9.9/Knots:20260508/", False),
+    ("/Satoshi:40.0.0/Knots:20260508/", False),
+    # right version, a knots date that was never built
+    ("/Satoshi:29.5.1/Knots:20990101/", False),
+    ("/Satoshi:29.4.2/Knots:20250101/", False),
+    # a release candidate that carries no tag in the repository. 29.4.3 shipped without
+    # rc tags, so its rcs cannot be verified and are treated as unofficial builds.
+    ("/Satoshi:29.4.3/Knots:20260508rc1/", False),
+    ("/Satoshi:29.4.2/Knots:20260508rc9/", False),
     # third-party forks and non-Knots
     ("/OracleKnots:29.4.2(Forever Money)/OracleKnots:20260508/", False),
     ("/OracleKnots:29.4.2/OracleKnots:20260508rc2/", False),
@@ -258,24 +286,53 @@ for ua, want in CASES:
     got = classify_enforcing(ua, min_version)
     failed += got != want
     print("%s  %-5s  %r" % ("ok  " if got == want else "FAIL", got, ua))
+extra = 0
+
+
+def also(label, cond):
+    global failed, extra
+    extra += 1
+    failed += not cond
+    print("%s  %s" % ("ok  " if cond else "FAIL", label))
+
+
 # the minimum is a real knob: raising it moves 29.4.2 out
-if classify_enforcing("/Satoshi:29.4.2/Knots:20260508/", parse_min_version("29.4.3")):
-    print("FAIL  min 29.4.3 still counts 29.4.2")
-    failed += 1
-else:
-    print("ok    min 29.4.3 excludes 29.4.2")
-print("%d/%d passed" % (len(CASES) + 1 - failed, len(CASES) + 1))
+also("min 29.4.3 excludes 29.4.2",
+     not classify_enforcing("/Satoshi:29.4.2/Knots:20260508/", parse_min_version("29.4.3")))
+# Version comparison is numeric, not lexical. Knots has never released a 29.10, so this is
+# scored against a synthetic tag set rather than the deployed one -- the point under test is
+# the comparison, not the tag list.
+SYN = tags_from_names(["v29.10.0.knots20270101", "v2.9.0.knots20270101"])
+also("29.10.0 >= 29.4.2 numerically",
+     classify_enforcing("/Satoshi:29.10.0/Knots:20270101/", min_version, SYN))
+also("2.9.0 is not >= 29.4.2 (lexically it would be)",
+     not classify_enforcing("/Satoshi:2.9.0/Knots:20270101/", min_version, SYN))
+# The deployed tag list itself: this is what the next publish will classify against.
+TAG_NAMES = load_known_tag_names()
+also("the deployed tag list is not empty", len(TAG_NAMES) > 0)
+also("it holds the current release", "v29.5.1.knots20260508" in TAG_NAMES)
+also("it holds the two-component tag", "v29.5.knots20260508" in TAG_NAMES)
+also("it holds no 29.5.2", not any(n.startswith("v29.5.2.") for n in TAG_NAMES))
+also("every name in it normalises", all(tag_tuple(n) is not None for n in TAG_NAMES))
+also("a verified build round-trips",
+     is_verified_knots("/Satoshi:29.5.1/Knots:20260508/"))
+also("ua_tuple ignores trailing segments",
+     ua_tuple("/Satoshi:29.5.1/Knots:20260508/Plumb:18/") == tag_tuple("v29.5.1.knots20260508"))
+print("%d/%d passed" % (len(CASES) + extra - failed, len(CASES) + extra))
 sys.exit(1 if failed else 0)
 PY
     rc=$?
     # Also run the shared tools' own self-tests (policy model, the two generators and the
     # stable-list window rule), so one --self-test proves every consensus-sensitive path.
     # Requires the clone to be present.
-    for _m in policy_model gen_releases gen_policy_history gen_spam_share seed-stable; do
-        # seed-stable is installed on PATH on the seed host (that is how the publish step
-        # below finds it), so fall back to that when it is not next to the modules.
+    for _m in policy_model gen_releases gen_policy_history gen_spam_share seed-stable \
+              knots-tags-fetch; do
+        # seed-stable and knots-tags-fetch are installed on PATH on the seed host (that is
+        # how the publish step below and the timer find them), so fall back to that when
+        # they are not next to the shared modules.
         _p="$TOOLS/$_m.py"
-        [ -f "$_p" ] || [ "$_m" != seed-stable ] || _p="$(command -v seed-stable || true)"
+        [ -f "$_p" ] || case "$_m" in seed-stable|knots-tags-fetch)
+            _p="$(command -v "$_m" || true)" ;; esac
         if [ -n "$_p" ] && [ -f "$_p" ]; then
             echo "--- $_m ---"
             python3 "$_p" --self-test || rc=1
@@ -634,6 +691,37 @@ gen_one() {  # <script> <out> <args...>
         rm -f "$_out.new"
     fi
 }
+# knots-releases.json -- the effective list of real Knots release tags this publish
+# classified against (the committed fallback UNIONed with the fetched cache), so census.js
+# can decide "is this an official build" from exactly the same list instead of trusting the
+# shape of a user agent the way it used to. Additive and optional: if it fails or is missing
+# the page keeps its previous behaviour, so it is generated like the other optional files and
+# a failure keeps whatever is already published.
+if run_py > knots-releases.json.new <<'PY'
+import json, sys, time
+names = load_known_tag_names()
+if not names:
+    sys.exit("no tag list")
+sys.stdout.write(json.dumps({
+    "source": {"name": "bitcoinknots/bitcoin tags",
+               "url": "https://github.com/bitcoinknots/bitcoin/tags"},
+    "generated": int(time.time()),
+    "tags": names,
+}, separators=(",", ":")) + "\n")
+PY
+then
+    if [ -s knots-releases.json.new ] \
+       && python3 -I -m json.tool knots-releases.json.new >/dev/null 2>&1; then
+        mv knots-releases.json.new knots-releases.json
+    else
+        echo "knots-releases.json is not valid JSON, keeping the previous file" >&2
+        rm -f knots-releases.json.new
+    fi
+else
+    echo "knots-releases.json generation failed, keeping the previous file" >&2
+    rm -f knots-releases.json.new
+fi
+
 gen_one gen_releases.py releases.json "$CENSUS"
 gen_one gen_policy_history.py policy-history.json "$CENSUS" "$POLICIES"
 # spam-share.json: the daily spam share, node version shares, release markers and era averages for
@@ -719,7 +807,7 @@ if [ -f stable-nodes.json ]; then
     git add -- stable-nodes.json \
         || echo "could not stage stable-nodes.json, continuing without it" >&2
 fi
-for _f in releases.json policy-history.json spam-share.json; do
+for _f in releases.json policy-history.json spam-share.json knots-releases.json; do
     [ -f "$_f" ] && { git add -- "$_f" || echo "could not stage $_f, continuing without it" >&2; }
 done
 if [ -f seeds.txt ]; then

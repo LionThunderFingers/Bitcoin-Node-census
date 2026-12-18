@@ -131,6 +131,21 @@ NR > 1 {
             # population and every sum invariant over it are unchanged.
             if (age < 0) age = 0
             pa[n_pa++] = age
+            # How long ago each known fork node last ANSWERED, in three cumulative bands.
+            # b2b on its own is every fork address the seeder has ever completed a handshake
+            # with, however long ago, so b2b_polled_recently / b2b was published on the page
+            # as "% of BLAKE2b nodes polled recently" -- which read as under-polling. It is
+            # not: LionSeed re-checks every fork address every 15 minutes. The missing share
+            # is addresses that no longer answer at all (dead IPs, ISP churn, rotated I2P
+            # destinations). These three counts say that directly, so the page can stop
+            # dividing by a denominator that means something else.
+            #
+            # Cumulative by construction: 4980 < 86400 < 604800 < 2592000, so
+            # b2b_polled_recently <= _1d <= _7d <= _30d <= b2b for every sample. Additive,
+            # emitted at the end of the line; no existing field changes.
+            if (age < 86400) ans1d++
+            if (age < 604800) ans7d++
+            if (age < 2592000) ans30d++
             if (age < 4980) {
                 recent++
                 # Storage class from the service bits, over the nodes that completed a
@@ -288,7 +303,10 @@ END {
         printf "\"%s\":{\"archival\":%d,\"pruned\":%d,\"other\":%d}", vq, vs_arch[vq]+0, vs_pruned[vq]+0, vs_other[vq]+0
         vsq_first = 0
     }
-    printf "}}\n"
+    # b2b_answered_*: fork addresses whose last successful handshake is less than 1 / 7 / 30
+    # days old. Cumulative, so _1d already contains the b2b_polled_recently set. Emitted last,
+    # additive; see the counters above for why they exist.
+    printf "},\"b2b_answered_1d\":%d,\"b2b_answered_7d\":%d,\"b2b_answered_30d\":%d}\n", ans1d+0, ans7d+0, ans30d+0
 }'
 
 # One census line on stdout. ts/dumpts are arguments rather than read in here so the
@@ -356,6 +374,14 @@ check("b2b_polled_recently", d["b2b_polled_recently"], 6)
 check("storage_archival", d["storage_archival"], 3)
 check("storage_pruned", d["storage_pruned"], 2)
 check("storage_other", d["storage_other"], 1)
+# Answer-age bands. Row 7 last answered 10000s ago: outside the 83-minute window, inside a
+# day. Row 8 has never answered and is in none of them. The bands are cumulative.
+check("b2b_answered_1d", d["b2b_answered_1d"], 7)
+check("b2b_answered_7d", d["b2b_answered_7d"], 7)
+check("b2b_answered_30d", d["b2b_answered_30d"], 7)
+check("answer bands are monotone",
+      d["b2b_polled_recently"] <= d["b2b_answered_1d"] <= d["b2b_answered_7d"]
+      <= d["b2b_answered_30d"] <= d["b2b"], True)
 
 # THE invariant: versions_storage summed over every user agent is storage_*, and its
 # grand total is b2b_polled_recently.
@@ -550,6 +576,58 @@ check("poll age p90 is not negative", d["b2b_poll_age_p90"], 1000)
 check("poll age max is not negative", d["b2b_poll_age_max"], 1000)
 check("every published poll age >= 0",
       min(d["b2b_poll_age_median"], d["b2b_poll_age_p90"], d["b2b_poll_age_max"]) >= 0, True)
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+
+    # ---- answer-age bands ----
+    # One fork row per band, so each boundary is exercised on its own: 1000s (inside the
+    # 83-minute window), 10000s (outside it, inside a day), 100000s (inside a week), 1000000s
+    # (inside 30 days), 3000000s (older than 30 days, counted only in b2b), and one that has
+    # never answered at all. The bands are CUMULATIVE, which is the whole point: the page
+    # prints the 83-minute count and "+N more in the last 24 h", and N is a difference of two
+    # of these, so a non-cumulative definition would make N wrong rather than merely odd.
+    echo "--- answer-age bands ---"
+    cat > "$tmp/dump_age" <<'FIXTURE'
+# address  good  lastSuccess  %(2h)  %(8h)  %(1d)  %(7d)  %(30d)  blocks  svcs  version
+5.0.0.1:8333      1   1999999000  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.2:8333      0   1999990000  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.3:8333      0   1999900000  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.4:8333      0   1999000000  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.5:8333      0   1997000000  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.6:8333      0            0  100.00% 100.00% 100.00% 100.00% 100.00%  100  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+5.0.0.7:8333      1   1999999000  100.00% 100.00% 100.00% 100.00% 100.00%  100  00000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+FIXTURE
+    run_census 2000000000 1999999999 "$tmp/dump_age" > "$tmp/line_age" || {
+        echo "self-test: awk run failed on the answer-age fixture" >&2; rc=1; }
+    python3 - "$tmp/line_age" <<'PY' || rc=1
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.loads(f.read().strip())
+
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-42s got %r want %r" % ("ok  " if ok else "FAIL", label, got, want))
+
+
+# The non-fork row is excluded everywhere; the never-answered row counts only in b2b.
+check("b2b (6 fork rows)", d["b2b"], 6)
+check("b2b_polled_recently (1)", d["b2b_polled_recently"], 1)
+check("b2b_answered_1d (recent + 10000s)", d["b2b_answered_1d"], 2)
+check("b2b_answered_7d (+ 100000s)", d["b2b_answered_7d"], 3)
+check("b2b_answered_30d (+ 1000000s)", d["b2b_answered_30d"], 4)
+check("the >30d row is only in b2b", d["b2b"] - d["b2b_answered_30d"], 2)
+check("bands are monotone",
+      d["b2b_polled_recently"] <= d["b2b_answered_1d"] <= d["b2b_answered_7d"]
+      <= d["b2b_answered_30d"] <= d["b2b"], True)
+# the page computes "+N more answered in the last 24 h" as this difference
+check("the page's +N is 1", d["b2b_answered_1d"] - d["b2b_polled_recently"], 1)
 print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
 sys.exit(1 if failed else 0)
 PY

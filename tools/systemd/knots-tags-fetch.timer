@@ -1,0 +1,17 @@
+[Unit]
+Description=Fetch the bitcoinknots/bitcoin release tag names hourly
+
+[Timer]
+# Not ordered against seed-publish (RandomizedDelaySec drifts it); worst case a release cut
+# in the last hour is not recognised yet, and policy_model falls back to the committed list.
+OnBootSec=11min
+OnUnitActiveSec=1h
+RandomizedDelaySec=2min
+AccuracySec=1min
+# Catch up after downtime: the tag list is the only thing standing between a fork's version
+# string and a published "release", so a host that was off for a day should refresh on boot
+# rather than wait out a full interval.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
