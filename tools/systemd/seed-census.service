@@ -1,11 +1,16 @@
 [Unit]
 Description=Append a census of the reachable BLAKE2b network
-After=dnsseed.service
+# Refresh the Knots tag list first, so the census knows which versions exist at the moment it
+# looks. Wants, not Requires: a failed download never stops the census.
+After=dnsseed.service knots-tags-fetch.service
+Wants=knots-tags-fetch.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/seed-census
 StandardOutput=null
+# Without this stderr follows StandardOutput into null and every warning is lost.
+StandardError=journal
 # Read-only apart from its own output file.
 NoNewPrivileges=true
 ProtectSystem=strict

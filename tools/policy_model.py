@@ -224,6 +224,28 @@ def load_known_tags(path=None, default_path=None):
     return _TAG_CACHE[key]
 
 
+def tuple_tag_name(t):
+    """The three-component tag name of a normalised tuple (tag_tuple's inverse), or None for a
+    tuple no release tag could ever have, e.g. /Satoshi:9999.1.1/."""
+    name = "v%d.%d.%d.knots%s%s" % (t[0], t[1], t[2], t[3], "" if t[4] is None else "rc%d" % t[4])
+    return name if tag_tuple(name) == t else None
+
+
+def tag_list_fetched(path=None):
+    """When the fetched cache's tag list was downloaded (unix seconds), or None when there is no
+    usable cache. Only the cache can answer "this tag did not exist at time t": the committed
+    fallback is as old as the last deploy, so it never counts here."""
+    cache = path or os.environ.get("KNOTS_TAGS_CACHE") or KNOTS_TAGS_CACHE_DEFAULT
+    if not _read_tags_file_first_seen(cache):
+        return None
+    try:
+        with open(cache, "rb") as f:
+            fetched = json.loads(f.read(1 << 20).decode("utf-8")).get("fetched")
+    except (OSError, ValueError, RecursionError):
+        return None
+    return fetched if _valid_ts(fetched) and fetched > 0 else None
+
+
 def knots_first_seen(ua, tags=None):
     """None when `ua` is not a verified official build at all; else the first_seen of its
     tag (0 = trusted for all history). Lets a caller that scores one user agent across many
@@ -426,6 +448,44 @@ def storage_total(buckets):
     if not isinstance(buckets, dict):
         return 0
     return sum(_as_int(buckets.get(k)) for k in _STORAGE_KEYS)
+
+
+# --- nodes that wore a version before it was released ------------------------------
+# seed-census remembers, per address, which nodes broadcast an official-shaped version before
+# its tag existed, and publishes how many of each count they are in a parallel "<field>_prerelease"
+# map. Once the tag is real the user agent itself verifies, so those nodes have to be taken out
+# of it before anything is classified. They are moved under a key no user agent can have (census
+# strings hold no control characters) and that is not official-shaped, so every classifier in
+# this file treats them as unrecognised and every sum stays exact.
+PRERELEASE_PREFIX = "\x01prerelease "
+
+
+def count_of(value):
+    """Nodes in one per-version entry: a plain count, or a dict of bucket counts."""
+    if isinstance(value, dict):
+        return sum(_as_int(v) for v in value.values())
+    return _as_int(value)
+
+
+def set_aside_prerelease(counts, marked):
+    """`counts` ({user agent: n}) with the pre-release nodes moved to PRERELEASE_PREFIX + user
+    agent. `marked` is the sample's "<field>_prerelease" map, its keys raw or canonical. Absent
+    or malformed (every sample older than the field) returns `counts` unchanged, and it can
+    never take out more nodes than a row has."""
+    if not isinstance(marked, dict) or not marked:
+        return counts
+    out = dict(counts)
+    for raw, value in marked.items():
+        ua = raw if raw in out else canonicalize(raw)
+        have = _as_int(out.get(ua))
+        m = min(count_of(value), have)
+        if m <= 0:
+            continue
+        out[ua] = have - m
+        if not out[ua]:
+            del out[ua]
+        out[PRERELEASE_PREFIX + ua] = _as_int(out.get(PRERELEASE_PREFIX + ua)) + m
+    return out
 
 
 # --- what data.json publishes about the policies ---------------------------------
@@ -736,6 +796,37 @@ def _run_self_test():
                                 "v29.5.0.knots20260508": 7}).first_seen,
           {(29, 5, 0, "20260508", None): 7})
 
+    # --- nodes that wore the version before it was released -----------------------------
+    _P = PRERELEASE_PREFIX
+    _G = "/Satoshi:29.4.2/Knots:20260508/"
+    check("marks: absent -> the same object", set_aside_prerelease({_F: 3}, None), {_F: 3})
+    check("marks: malformed -> unchanged", set_aside_prerelease({_F: 3}, [1]), {_F: 3})
+    check("marks: part of a row set aside", set_aside_prerelease({_F: 3, _G: 2}, {_F: 1}),
+          {_F: 2, _P + _F: 1, _G: 2})
+    check("marks: a whole row set aside leaves no zero row",
+          set_aside_prerelease({_F: 1}, {_F: 1}), {_P + _F: 1})
+    check("marks: never more than the row has", set_aside_prerelease({_F: 2}, {_F: 9}),
+          {_P + _F: 2})
+    check("marks: negative and junk counts ignored",
+          set_aside_prerelease({_F: 2}, {_F: -1, _G: "x"}), {_F: 2})
+    check("marks: bucket dicts are summed",
+          set_aside_prerelease({_F: 5}, {_F: {"archival": 1, "pruned": 2, "other": 0}}),
+          {_F: 2, _P + _F: 3})
+    check("marks: raw vanity keys land on the canonical row",
+          set_aside_prerelease({_F: 5}, {"/Satoshi:29.5.2(a)/Knots:20260508/": 1,
+                                         "/Satoshi:29.5.2(b)/Knots:20260508/": 1}),
+          {_F: 3, _P + _F: 2})
+    check("marks: a marked node never verifies", is_verified_knots(_P + _F, TT, _T), False)
+    check("marks: a marked node never enforces", classify_enforcing(_P + _F, _m442, TT, _T), False)
+    check("marks: a marked node buckets as pre", policy_bucket(_P + _F, POL, TT, _T), "pre")
+    for _ua in (_F, _R, "/Satoshi:29.5/Knots:20260508/", "/Satoshi:29.5.0(x)/Knots:20260508/Plumb:1/"):
+        check("tuple_tag_name round-trips %s" % _ua, tag_tuple(tuple_tag_name(ua_tuple(_ua))),
+              ua_tuple(_ua))
+    check("tuple_tag_name: 29.5 and 29.5.0 are one name",
+          tuple_tag_name(ua_tuple("/Satoshi:29.5/Knots:20260508/")), "v29.5.0.knots20260508")
+    check("tuple_tag_name: a version no tag can have",
+          tuple_tag_name(ua_tuple("/Satoshi:9999.1.1/Knots:20260508/")), None)
+
     # --- loading the deployed list ----------------------------------------------------
     import tempfile as _tf
 
@@ -756,6 +847,11 @@ def _run_self_test():
         _tagfile(_cache, ["v29.5.1.knots20260508", "v29.4.2.knots20260508"])
         check("cache UNIONed with fallback", load_known_tag_names(_cache, _fb),
               ["v29.4.2.knots20260508", "v29.5.1.knots20260508", "v29.5.knots20260508"])
+        check("tag_list_fetched reads the cache", tag_list_fetched(_cache), 1)
+        _tagfile(_cache, [])
+        check("tag_list_fetched: a cache with no tags proves nothing", tag_list_fetched(_cache), None)
+        _tagfile(_cache, ["v29.5.knots20260508"], {"fetched": "now"})
+        check("tag_list_fetched: bad time", tag_list_fetched(_cache), None)
         for _junk in ("{not json", "[]", '{"tags":"v29.5.knots20260508"}', '{"nope":1}'):
             with open(_cache, "w", encoding="utf-8", newline="\n") as f:
                 f.write(_junk)
@@ -764,6 +860,7 @@ def _run_self_test():
                   ["v29.4.2.knots20260508", "v29.5.knots20260508"])
         os.remove(_cache)
         os.remove(_fb)
+        check("tag_list_fetched: no cache", tag_list_fetched(_cache), None)
         expect_raises("no tag list at all fails closed",
                       lambda: load_known_tag_names(_cache, _fb))
         _tagfile(_fb, [])

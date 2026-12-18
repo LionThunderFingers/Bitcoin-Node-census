@@ -633,6 +633,13 @@ def _run_self_test():
                 pm = policy_model.load_known_tag_first_seen(c, fb)
                 check("policy_model reads the fetcher's first_seen",
                       pm == read_cached_first_seen(c))
+                # seed-census marks a node only against a list downloaded after it was seen,
+                # so a failed run must leave the download time where it was.
+                was = json.load(open(c))["fetched"]
+                failed_rc = run(c, make_opener({F1: TimeoutError("t")}), was + 99999,
+                                lambda s: None)
+                check("a failed run does not make the list look fresh",
+                      failed_rc == 1 and policy_model.tag_list_fetched(c) == was)
             except ImportError:
                 print("skip  policy_model not importable from here")
 

@@ -14,11 +14,17 @@
 # it: a crawler only sees nodes that ACCEPT incoming connections. Nodes behind
 # NAT that never listen are invisible. This measures the REACHABLE network, not
 # the whole network, and is a lower bound.
+#
+# It also keeps one private file, MARKS: which addresses wore an official-shaped Knots version
+# before that version was released (see MARKS_PY). Addresses stay in that file; the census line
+# only ever carries counts.
 
 set -uo pipefail
 
 DUMP="${DUMP:-/var/lib/dnsseed/dnsseed.dump}"
 OUT="${OUT:-/var/lib/dnsseed/census.jsonl}"
+MARKS="${CENSUS_MARKS:-/var/lib/dnsseed/census-prerelease-marks.tsv}"
+TOOLS="${TOOLS:-/usr/local/lib/census-tools}"   # policy_model.py, the one release classifier
 
 # The awk program lives in a variable rather than inline so `--self-test` below can run
 # the EXACT same code over a fixture dump. mawk has no strtonum()/and(), so service bits
@@ -79,6 +85,10 @@ BEGIN {
     ctrl = "["
     for (ci = 1; ci < 32; ci++) ctrl = ctrl sprintf("%c", ci)
     ctrl = ctrl sprintf("%c", 127) "]"
+    # marks: optional file of addresses, one per line, whose CURRENT user agent they already
+    # wore before that version was released. Not given: no *_prerelease field is emitted, so
+    # "not checked" never reads as "checked, none found".
+    if (marks != "") while ((getline mline < marks) > 0) marked[mline] = 1
 }
 # The 7-day uptime column, $7, as a number. The seeder writes it as "93.35%", so the
 # trailing sign is dropped from a COPY of the field rather than from $7 itself: sub() on a
@@ -153,6 +163,7 @@ NR > 1 {
         # splitting turns a tab or a newline into a separator long before this point,
         # but a raw 0x01 or 0x7f in the dump would still break the JSON. Drop them.
         gsub(ctrl, "", ua)
+        mk = ($1 in marked)
         # Poll recency for ALL known fork nodes, not just currently-good ones:
         # a node that decayed out of "good" is exactly what we want to measure.
         # 4980s = 83min is the point at which stat2H.count (tau=2h) falls below
@@ -206,10 +217,11 @@ NR > 1 {
                 # every user agent, versions_storage equals storage_archival /
                 # storage_pruned / storage_other, and their total equals
                 # b2b_polled_recently. seed-census --self-test checks exactly that.
-                if (hexdig($10, 1) ~ /^[13579bdfBDF]$/) { archival++; vs_arch[ua]++ }
-                else if (hexdig($10, 3) ~ /^[4567cdefCDEF]$/) { pruned++; vs_pruned[ua]++ }
-                else { storother++; vs_other[ua]++ }
+                if (hexdig($10, 1) ~ /^[13579bdfBDF]$/) { archival++; vs_arch[ua]++; if (mk) pm_arch[ua]++ }
+                else if (hexdig($10, 3) ~ /^[4567cdefCDEF]$/) { pruned++; vs_pruned[ua]++; if (mk) pm_pruned[ua]++ }
+                else { storother++; vs_other[ua]++; if (mk) pm_other[ua]++ }
                 vs_seen[ua] = 1
+                if (mk) pm_seen[ua] = 1
                 # --- the same three views the page used to take over the rated-good set, ---
                 # --- taken over THIS population instead (additive; the old ones stay) -----
                 #
@@ -233,6 +245,7 @@ NR > 1 {
                 # 288), so including them here measures agreement, not pruning depth.
                 hr[n_hr++] = $9 + 0
                 hrua[n_hr - 1] = ua
+                hrmk[n_hr - 1] = mk
                 # 7-day uptime band. LionSeed counts the time before a node was first known
                 # as downtime (lionseed commit 0e5d17d), so a node the crawler met yesterday
                 # reads low however reliable it is. The page says so in the caption; it is
@@ -250,6 +263,7 @@ NR > 1 {
             # below, so net[] sums to b2b_reachable by construction.
             net[nettype($1)]++
             ver[ua]++
+            if (mk) verm[ua]++
             # max_height is NOT taken here any more: it is derived from h[] in END,
             # where the whole set of heights is known and an outlier can be capped.
             # See the robust-tip block there.
@@ -263,6 +277,7 @@ NR > 1 {
             # numeric context; hua[n_h] would not have.
             h[n_h++] = $9 + 0
             hua[n_h - 1] = ua
+            hmk[n_h - 1] = mk
         }
     }
 }
@@ -310,10 +325,10 @@ END {
         # one, so it lands in "tip" and the buckets keep summing to b2b_reachable.
         if (d < 0) d = 0
         u = hua[i]
-        if (d == 0) { tip++; hv_tip[u]++ }
-        else if (d <= 6) { near++; hv_near[u]++ }
-        else if (d <= 144) { day++; hv_day[u]++ }
-        else { behind++; hv_behind[u]++ }
+        if (d == 0) { tip++; hv_tip[u]++; if (hmk[i]) hm_tip[u]++ }
+        else if (d <= 6) { near++; hv_near[u]++; if (hmk[i]) hm_near[u]++ }
+        else if (d <= 144) { day++; hv_day[u]++; if (hmk[i]) hm_day[u]++ }
+        else { behind++; hv_behind[u]++; if (hmk[i]) hm_behind[u]++ }
     }
     # The same bucketing over the recently-polled population, against the SAME maxh.
     #
@@ -331,10 +346,10 @@ END {
         dr = maxh - hr[i]
         if (dr < 0) dr = 0
         ur = hrua[i]
-        if (dr == 0) { rtip++; hr_tip[ur]++ }
-        else if (dr <= 6) { rnear++; hr_near[ur]++ }
-        else if (dr <= 144) { rday++; hr_day[ur]++ }
-        else { rbehind++; hr_behind[ur]++ }
+        if (dr == 0) { rtip++; hr_tip[ur]++; if (hrmk[i]) rm_tip[ur]++ }
+        else if (dr <= 6) { rnear++; hr_near[ur]++; if (hrmk[i]) rm_near[ur]++ }
+        else if (dr <= 144) { rday++; hr_day[ur]++; if (hrmk[i]) rm_day[ur]++ }
+        else { rbehind++; hr_behind[ur]++; if (hrmk[i]) rm_behind[ur]++ }
         hr_seen[ur] = 1
     }
     # Ascending insertion sort over pa[0 .. n_pa-1]; mawk has no asort().
@@ -424,13 +439,195 @@ END {
         printf "\"%s\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", vr, hr_tip[vr]+0, hr_near[vr]+0, hr_day[vr]+0, hr_behind[vr]+0
         hrv_first = 0
     }
-    printf "}}\n"
+    printf "}"
+    # *_prerelease: how many of the nodes ALREADY counted in the map of the same name wore that
+    # version before it was released. The maps above are untouched; a reader that asks "is this
+    # the release" subtracts these. Only user agents with a marked node appear. The rated-good
+    # pair iterates verm[] and the recently-polled pair pm_seen[], the populations of their maps.
+    if (marks != "") {
+        printf ",\"versions_prerelease\":{"
+        pm_sep = ""
+        for (pv in verm) { printf "%s\"%s\":%d", pm_sep, pv, verm[pv]; pm_sep = "," }
+        printf "},\"heights_by_version_prerelease\":{"
+        pm_sep = ""
+        for (pv in verm) {
+            printf "%s\"%s\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", pm_sep, pv, hm_tip[pv]+0, hm_near[pv]+0, hm_day[pv]+0, hm_behind[pv]+0
+            pm_sep = ","
+        }
+        printf "},\"versions_storage_prerelease\":{"
+        pm_sep = ""
+        for (pv in pm_seen) {
+            printf "%s\"%s\":{\"archival\":%d,\"pruned\":%d,\"other\":%d}", pm_sep, pv, pm_arch[pv]+0, pm_pruned[pv]+0, pm_other[pv]+0
+            pm_sep = ","
+        }
+        printf "},\"heights_by_version_recent_prerelease\":{"
+        pm_sep = ""
+        for (pv in pm_seen) {
+            printf "%s\"%s\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", pm_sep, pv, rm_tip[pv]+0, rm_near[pv]+0, rm_day[pv]+0, rm_behind[pv]+0
+            pm_sep = ","
+        }
+        printf "}"
+    }
+    printf "}\n"
 }'
+
+# Nodes that broadcast an official-shaped Knots version BEFORE it was released. A fork can wear
+# /Satoshi:29.5.2/Knots:20260508/ today; the day a real 29.5.2 is tagged its string verifies and
+# nothing in the aggregates can tell it from the release. Only the address can, and this script
+# is the only place that sees addresses. So every such (address, version) pair is written to the
+# state file, for good, and later samples count those nodes apart.
+#
+# When a pair may be marked. A mark is permanent, so "the tag does not exist" has to be proved,
+# not assumed: the node must have shown the string at or before the moment the tag list was
+# downloaded (the seeder stores user agent and lastSuccess in the same handshake), and that list
+# must not have the tag. A node seen only AFTER the last download is left for a later run. That
+# is what protects honest early upgraders when the cache is stale: a list downloaded before the
+# tag existed can never mark a node that upgraded after it. No usable cache: nothing is marked.
+#
+# Prints the address of every row in the dump that is marked for the version it shows now.
+# Warnings go to stderr and name versions and counts only, never an address.
+IFS= read -r -d '' MARKS_PY <<'PY' || true
+import glob, os, re, shutil, sys, tempfile
+tools, dump, ts, state = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+sys.path.insert(0, tools)
+from policy_model import (load_known_tags, tag_list_fetched, tag_tuple, tuple_tag_name,
+                          ua_tuple)
+
+HEADER = "# census pre-release marks v1: address, version, marked at. PRIVATE, do not publish."
+CTRL = re.compile(rb"[\x01-\x1f\x7f]")
+ADDR = re.compile(r"[!-~]{3,200}")
+
+
+def warn(msg):
+    print("seed-census: WARNING: " + msg, file=sys.stderr)
+
+
+def load():
+    """({(address, tuple): marked at}, problem). problem: None, "missing", "corrupt" (what still
+    parses is kept) or "unreadable"."""
+    try:
+        with open(state, "rb") as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return {}, "missing"
+    except OSError:
+        return {}, "unreadable"
+    marks, bad = {}, not lines or lines[0] != HEADER
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        f = line.split("\t")
+        key = tag_tuple(f[1]) if len(f) == 3 else None
+        if key is None or not ADDR.fullmatch(f[0]) or not re.fullmatch("[0-9]{1,12}", f[2]):
+            bad = True
+            continue
+        marks[(f[0], key)] = int(f[2])
+    return marks, "corrupt" if bad else None
+
+
+def save(marks):
+    """Atomic, mode 0600, same directory so the rename cannot cross a filesystem."""
+    parent = os.path.dirname(state) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".census-marks.", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(HEADER + "\n")
+            for (addr, key), when in sorted(marks.items(), key=lambda kv: (kv[1], kv[0][0])):
+                f.write("%s\t%s\t%d\n" % (addr, tuple_tag_name(key), when))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, state)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+marks, problem = load()
+may_write = problem != "unreadable"
+if problem == "missing":
+    warn("no pre-release mark file at %s; starting an empty one. Expected once, on the first "
+         "run. Otherwise restore it from a backup: nodes marked before a release that is now "
+         "out cannot be found again." % state)
+elif problem == "unreadable":
+    warn("the pre-release mark file %s cannot be read; no mark is applied or saved this run"
+         % state)
+elif problem == "corrupt":
+    kept = "%s.corrupt-%d" % (state, ts)
+    try:
+        shutil.copyfile(state, kept)
+        os.chmod(kept, 0o600)
+    except OSError as e:
+        may_write = False
+        kept = "(copy failed: %s; the file is left as it is)" % e.strerror
+    warn("the pre-release mark file %s is CORRUPT. %d marks still parse and are in use. The "
+         "damaged file is kept: %s" % (state, len(marks), kept))
+old = len(glob.glob(glob.escape(state) + ".corrupt-*"))
+if old:
+    warn("%d damaged copy(ies) of the mark file await review (%s.corrupt-*); restore what is "
+         "missing, then move them away" % (old, state))
+
+fetched = tag_list_fetched()
+try:
+    tags = load_known_tags()
+except SystemExit:
+    tags, fetched = frozenset(), None
+if fetched is not None and fetched > ts + 60:
+    warn("the Knots tag cache is dated in the future; not trusting it")
+    fetched = None
+if fetched is None:
+    warn("no usable Knots tag cache, so no new pre-release mark is recorded this run")
+
+new, waiting, hits = {}, {}, []
+with open(dump, "rb") as f:
+    next(f, None)                                  # header, as NR > 1 in the awk program
+    for raw in f:
+        if b"/Satoshi:" not in raw:
+            continue
+        c = re.split(rb"[ \t\n]+", raw.strip(b" \t\n"))
+        # The same BLAKE2b bit and the same user-agent clean-up the census itself applies.
+        if len(c) < 12 or len(c[9]) < 8 or c[9][-8:-7] not in b"13579bdfBDF":
+            continue
+        ua = CTRL.sub(b"", b" ".join(c[11:]).replace(b'"', b"")).decode("utf-8", "replace")
+        key = ua_tuple(ua)
+        addr = c[0].decode("ascii", "replace")
+        if key is None or not ADDR.fullmatch(addr):
+            continue
+        if (addr, key) not in marks:
+            name = tuple_tag_name(key)
+            if key in tags or name is None:
+                continue
+            seen = int(c[2]) if c[2].isdigit() and int(c[2]) > 0 else ts
+            if fetched is None or seen > fetched:
+                waiting[name] = waiting.get(name, 0) + 1
+                continue
+            marks[(addr, key)] = ts
+            new[name] = new.get(name, 0) + 1
+        hits.append(addr)
+
+names = lambda d: ", ".join("%s x%d" % kv for kv in sorted(d.items()))
+if waiting:
+    warn("not marked yet, seen only after the last tag download (%s): %s"
+         % ("never" if fetched is None else "%d s ago" % (ts - fetched), names(waiting)))
+if new:
+    warn("marked for good as running a version before its release: %s. If one of these is a "
+         "genuine release, remove its lines from %s" % (names(new), state))
+if may_write and (new or problem):
+    try:
+        save(marks)
+    except OSError as e:
+        warn("could not save the pre-release mark file %s (%s)" % (state, e.strerror))
+sys.stdout.write("".join(a + "\n" for a in hits))
+PY
+
+prerelease_rows() {  # <ts> <dump-file> <state-file>
+    printf '%s' "$MARKS_PY" | python3 -I - "$TOOLS" "$2" "$1" "$3"
+}
 
 # One census line on stdout. ts/dumpts are arguments rather than read in here so the
 # self-test can pin them and get a byte-identical line out of a fixture.
-run_census() {  # <ts> <dump_ts> <dump-file>
-    awk -v ts="$1" -v dumpts="$2" "$AWK_PROG" "$3"
+run_census() {  # <ts> <dump_ts> <dump-file> [<marked addresses>]
+    awk -v ts="$1" -v dumpts="$2" -v marks="${4:-}" "$AWK_PROG" "$3"
 }
 
 # `seed-census --self-test`: run the awk program over a fixture dump covering every
@@ -880,11 +1077,200 @@ print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
 sys.exit(1 if failed else 0)
 PY
 
+    # ---- nodes that wore a version before it was released ----
+    # Runs the REAL script end to end (marks, then awk) against a private tag cache and state
+    # file, as the timer would.
+    echo "--- pre-release marks ---"
+    [ -f "$TOOLS/policy_model.py" ] || TOOLS="$(cd "$(dirname "$0")" && pwd)"
+    python3 - "$0" "$TOOLS" "$tmp" <<'PY' || rc=1
+import glob, json, os, stat, subprocess, sys, time
+script, tools, tmp = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
+d = os.path.join(tmp, "marks")
+os.mkdir(d)
+DUMP, OUT, STATE, CACHE = (os.path.join(d, n) for n in ("dump", "out", "state.tsv", "tags.json"))
+NOW = int(time.time())
+REAL = json.load(open(os.path.join(tools, "knots-tags.default.json")))["tags"]
+F, G = "/Satoshi:29.5.2/Knots:20260508/", "/Satoshi:29.5.1/Knots:20260508/"
+PLUMB, VANITY = F + "Plumb:18/", "/Satoshi:29.5.2(a; b)/Knots:20260508/"
+RC, SHORT = "/Satoshi:29.5.3/Knots:20260508rc1/", "/Satoshi:29.9/Knots:20260508/"
+FORK = "/OracleKnots:29.5.2/OracleKnots:20260508/"
+T52, T53RC, T99 = "v29.5.2.knots20260508", "v29.5.3.knots20260508rc1", "v29.9.knots20260508"
+ARCH, PRUNED, OTHER, SHA = "10000c09", "10000c08", "10000008", "00000c09"
+FIELDS = ("versions", "versions_storage", "heights_by_version", "heights_by_version_recent")
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-62s%s" % ("ok  " if ok else "FAIL", label,
+                           "" if ok else " got %r want %r" % (got, want)))
+
+
+def cache(extra=(), fetched=None, raw=None):
+    with open(CACHE, "w") as f:
+        f.write(raw if raw is not None else json.dumps(
+            {"fetched": NOW - 60 if fetched is None else fetched, "tags": sorted(REAL + list(extra))}))
+
+
+def run(rows, env=None):
+    """rows: (address, good, ua, services, age). Returns (census line, stderr)."""
+    with open(DUMP, "w") as f:
+        f.write("# header\n")
+        for addr, good, ua, svcs, age in rows:
+            f.write('%-47s %d %d 1%% 1%% 1%% 99%% 1%% 1000 %s 70016 "%s"\n'
+                    % (addr, good, NOW - age, svcs, ua))
+    e = dict(os.environ, DUMP=DUMP, OUT=OUT, CENSUS_MARKS=STATE, KNOTS_TAGS_CACHE=CACHE, TOOLS=tools)
+    e.update(env or {})
+    p = subprocess.run(["bash", script], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err = p.stderr.decode()
+    check("  run: exit 0, one JSON line, no address in output or log",
+          (p.returncode, p.stdout.count(b"\n"),
+           any(r[0] in p.stdout.decode() or r[0] in err for r in rows)), (0, 1, False))
+    line = json.loads(p.stdout)
+    for fld in FIELDS:                       # marked is always a part of the map it belongs to
+        n = lambda v: sum(v.values()) if isinstance(v, dict) else v
+        for ua, v in line.get(fld + "_prerelease", {}).items():
+            if not 0 < n(v) <= n(line[fld][ua]):
+                check("  %s_prerelease within %s" % (fld, fld), (ua, v), "subset")
+    return line, err
+
+
+read = lambda: open(STATE, "rb").read()
+pairs = lambda: sorted(tuple(l.split("\t")[:2]) for l in read().decode().splitlines() if l[0] != "#")
+
+FAKES = [("10.0.0.1:8333", 1, F, ARCH, 600), ("10.0.0.2:8333", 0, F, PRUNED, 600),
+         ("10.0.0.3:8333", 1, PLUMB, ARCH, 600), ("10.0.0.4:8333", 1, VANITY, OTHER, 600),
+         ("10.0.0.5:8333", 1, RC, ARCH, 600), ("10.0.0.6:8333", 0, SHORT, ARCH, 900000)]
+HONEST = [("10.0.1.1:8333", 1, G, ARCH, 600), ("10.0.1.2:8333", 1, FORK, ARCH, 600),
+          ("10.0.1.3:8333", 1, F, SHA, 600)]          # the last is not a BLAKE2b node
+
+cache()
+d1, err = run(FAKES + HONEST)
+N52, N53RC, N99 = T52, T53RC, "v29.9.0.knots20260508"
+WANT = [("10.0.0.1:8333", N52), ("10.0.0.2:8333", N52), ("10.0.0.3:8333", N52),
+        ("10.0.0.4:8333", N52), ("10.0.0.5:8333", N53RC), ("10.0.0.6:8333", N99)]
+check("first run warns that there was no state file", "no pre-release mark file" in err, True)
+check("marked: exact, Plumb, vanity, rc, two-component, long gone", pairs(), WANT)
+check("what was marked is logged by version",
+      "%s x4, %s x1, %s x1" % (N52, N53RC, N99) in err, True)
+check("state file is private", stat.S_IMODE(os.stat(STATE).st_mode), 0o600)
+check("versions still counts everyone", d1["versions"], {F: 1, PLUMB: 1, VANITY: 1, RC: 1, G: 1, FORK: 1})
+check("versions_prerelease", d1["versions_prerelease"], {F: 1, PLUMB: 1, VANITY: 1, RC: 1})
+check("versions_storage_prerelease, pruned included", d1["versions_storage_prerelease"][F],
+      {"archival": 1, "pruned": 1, "other": 0})
+check("heights_by_version_prerelease", d1["heights_by_version_prerelease"][F],
+      {"tip": 1, "near": 0, "day": 0, "behind": 0})
+check("heights_by_version_recent_prerelease", d1["heights_by_version_recent_prerelease"][F],
+      {"tip": 2, "near": 0, "day": 0, "behind": 0})
+
+# The release comes out. Marked nodes stay marked; genuine ones are never marked.
+before = read()
+cache([T52, T53RC, T99])
+GENUINE = [("10.0.2.%d:8333" % i, 1, F, ARCH, 600) for i in range(1, 5)]
+d2, err = run(FAKES + HONEST + GENUINE)
+check("after the tag: 5 wear it, 1 marked", (d2["versions"][F], d2["versions_prerelease"][F]), (5, 1))
+check("after the tag: polled set 6, 2 marked",
+      (d2["versions_storage"][F], d2["versions_storage_prerelease"][F]),
+      ({"archival": 5, "pruned": 1, "other": 0}, {"archival": 1, "pruned": 1, "other": 0}))
+check("after the tag: Plumb, vanity and rc stay marked",
+      [d2["versions_prerelease"].get(u) for u in (PLUMB, VANITY, RC)], [1, 1, 1])
+check("after the tag: nothing new in the state file, no warning", (read(), err), (before, ""))
+d2b, _ = run([("10.0.0.5:8333", 1, "/Satoshi:29.5.3/Knots:20260508/", ARCH, 600),
+              ("10.0.0.6:8333", 1, "/Satoshi:29.9.0/Knots:20260508/", ARCH, 600)])
+check("29.9 and 29.9.0 are the same version; an rc is not its final",
+      sorted(d2b["versions_prerelease"]),
+      ["/Satoshi:29.5.3/Knots:20260508/", "/Satoshi:29.9.0/Knots:20260508/"])
+check("the untagged final was marked on its own account", ("10.0.0.5:8333", "v29.5.3.knots20260508")
+      in pairs() and ("10.0.0.5:8333", N53RC) in pairs(), True)
+d3, _ = run([("10.0.0.1:8333", 1, G, ARCH, 600)])
+check("same address on a real version is not marked", d3["versions_prerelease"], {})
+d4, _ = run([("10.0.0.1:8333", 1, F, ARCH, 600)])
+check("and is again when it goes back", d4["versions_prerelease"], {F: 1})
+
+# The operator takes a wrong mark out: gone for good once the tag exists.
+with open(STATE) as f:
+    keep = [l for l in f if not l.startswith("10.0.0.1:8333\t" + N52)]
+with open(STATE, "w") as f:
+    f.writelines(keep)
+d5, err = run(FAKES)
+check("a removed mark stays removed, the rest stay",
+      (d5["versions_prerelease"].get(F), d5["versions_storage_prerelease"][F]["pruned"], err),
+      (None, 1, ""))
+
+# A stale tag list during a genuine release must not mark honest early upgraders.
+os.remove(STATE)
+cache(fetched=NOW - 700)
+d6, err = run(GENUINE + [("10.0.0.2:8333", 0, F, PRUNED, 800)])
+check("only the node seen before the last tag download is marked", pairs(), [("10.0.0.2:8333", N52)])
+check("the others are reported as waiting", "not marked yet" in err and T52 + " x4" in err, True)
+cache([T52])
+d6, _ = run(GENUINE)
+check("and count as the release once the tag arrives", d6["versions_prerelease"], {})
+
+# No usable tag list: nothing recorded, nothing lost, existing marks still applied.
+before = read()
+ROWS = [("10.0.0.2:8333", 1, F, ARCH, 800), ("10.0.3.1:8333", 1, F, ARCH, 800)]
+for label, kw in (("corrupt cache", {"raw": "{nope"}), ("cache with no tags", {"raw": '{"fetched":1,"tags":[]}'}),
+                  ("cache dated in the future", {"fetched": NOW + 9999})):
+    cache(**kw)
+    d7, err = run(ROWS)
+    check(label + ": state untouched, old mark applied, warned",
+          (read() == before, d7["versions_prerelease"], "no new pre-release mark" in err),
+          (True, {F: 1}, True))
+os.remove(CACHE)
+d7, err = run(ROWS)
+check("missing cache: the same", (read() == before, d7["versions_prerelease"]), (True, {F: 1}))
+
+# A damaged state file: census goes on, the damaged bytes survive, what parses is still used.
+cache([T52])
+with open(STATE, "ab") as f:
+    f.write(b"\x00\xffgarbage\n")
+bad = read()
+d8, err = run(ROWS)
+kept = glob.glob(STATE + ".corrupt-*")
+check("corrupt: warned and the surviving mark applied",
+      ("CORRUPT" in err, d8["versions_prerelease"]), (True, {F: 1}))
+check("corrupt: the damaged file is preserved, private",
+      [(open(k, "rb").read() == bad, stat.S_IMODE(os.stat(k).st_mode)) for k in kept], [(True, 0o600)])
+check("corrupt: the live file is clean again", pairs(), [("10.0.0.2:8333", N52)])
+_, err = run(ROWS)
+check("corrupt: keeps warning until the copy is moved away", "await review" in err, True)
+os.remove(kept[0])
+open(STATE, "w").close()
+d8, err = run(ROWS)
+check("an empty file is corrupt, not a fresh start", ("CORRUPT" in err, d8["versions"]), (True, {F: 2}))
+os.remove(glob.glob(STATE + ".corrupt-*")[0])
+os.remove(STATE)
+os.mkdir(STATE)
+d8, err = run(ROWS)
+check("unreadable state: census goes on, nothing written",
+      ("cannot be read" in err, d8["versions"], os.listdir(STATE)), (True, {F: 2}, []))
+os.rmdir(STATE)
+d9, err = run(ROWS, {"TOOLS": d})
+check("no policy_model: census goes on without the fields, warned",
+      (any(k.endswith("_prerelease") for k in d9), "could not be worked out" in err), (False, True))
+check("no temporary file left beside the state", glob.glob(os.path.join(d, ".census-marks.*")), [])
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+
     exit $rc
 fi
 
 [ -f "$DUMP" ] || { echo "no dump at $DUMP" >&2; exit 1; }
 
-run_census "$(date +%s)" "$(stat -c %Y "$DUMP")" "$DUMP" >> "$OUT"
+now="$(date +%s)"
+# Marks first, then the census over the same dump. Nothing here may cost the hourly sample: if
+# the marks cannot be worked out, the line is written without the *_prerelease fields.
+marked="$(mktemp)" && trap 'rm -f "$marked"' EXIT
+if [ -z "$marked" ] || ! prerelease_rows "$now" "$DUMP" "$MARKS" > "$marked"; then
+    echo "seed-census: WARNING: the pre-release marks could not be worked out; this sample does" \
+         "not separate nodes that wore a version before its release" >&2
+    rm -f "$marked"
+    marked=""
+fi
+run_census "$now" "$(stat -c %Y "$DUMP")" "$DUMP" "$marked" >> "$OUT"
 
 tail -1 "$OUT"
