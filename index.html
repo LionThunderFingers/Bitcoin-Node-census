@@ -479,6 +479,33 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       <p class="cap" id="ncCap"></p>
     </section>
 
+    <section id="switchedSection" class="span2" hidden>
+      <div class="sec-head">
+        <h2>Switched from SHA256 to BLAKE2b</h2>
+        <details class="dt"><summary>what is this?</summary>
+          <p>Addresses this crawler first reached on one chain and later found on the other. The
+             chain is read from the service bits a node sends in its own handshake, compared
+             once a day.</p>
+          <p>A change counts only after <span id="swConfirm"></span> fresh answers in a row on the
+             new chain. An address that keeps changing is usually two separate nodes taking turns
+             behind it, so it is left out until it settles. Each address counts once, for the
+             chain it settled on.</p>
+        </details>
+      </div>
+      <div class="figures" style="margin-top:16px">
+        <div class="fig lead"><div class="v num" id="swTo"></div>
+          <div class="k">switched from SHA256 to BLAKE2b</div><div class="note" id="swToNote"></div></div>
+        <div class="fig"><div class="v num" id="swBack"></div>
+          <div class="k">switched from BLAKE2b to SHA256</div><div class="note" id="swBackNote"></div></div>
+        <div class="fig"><div class="v num" id="swNet"></div>
+          <div class="k" id="swNetK"></div><div class="note" id="swNetNote"></div></div>
+      </div>
+      <p class="cap" id="swLimits"></p>
+      <div class="pc-legend" id="swLegend" style="margin-top:18px"></div>
+      <div class="chart-host" id="swHost"></div>
+      <p class="cap" id="swCap"></p>
+    </section>
+
     <section id="upgradeSection" class="span2" hidden>
       <div class="sec-head">
         <h2>Upgrade speed</h2>

@@ -2383,6 +2383,78 @@ function drawHistoryCharts() {
   }
 }
 
+// ---- switched-nodes.json: addresses that moved between the SHA256 chain and BLAKE2b ----
+let SWITCHED = null;         // validated switched-nodes.json, or null
+
+// Any missing or malformed part hides the whole panel: the count is only honest next to the
+// other direction and the limits, so it is never shown without them.
+function renderSwitched(raw) {
+  const count = v => { const n = numOr(v, null); return n !== null && n >= 0 ? n : null; };
+  const plus = (a, b) => a === null || b === null ? null : a + b;
+  const side = s => {
+    const net = obj(obj(s) && s.networks);
+    return net && { n: count(s.count), alive: count(s.answering_1d),
+      durable: plus(count(net.tor), count(net.i2p)), ip: plus(count(net.ipv4), count(net.ipv6)) };
+  };
+  const d = obj(raw) || {}, un = obj(d.unconfirmed) || {}, first = obj(d.first_seen_on) || {};
+  const dayTs = v => /^\d{4}-\d\d-\d\d$/.test(v) ? Date.parse(v + "T00:00:00Z") / 1000 : NaN;
+  const pts = (Array.isArray(d.series) ? d.series : []).filter(obj)
+    .map(p => ({ ts: dayTs(p.day), to: count(p.to_blake2b), back: count(p.to_sha256) }))
+    .filter(p => p.ts > 0 && p.to !== null && p.back !== null)
+    .sort((a, b) => a.ts - b.ts);
+  const s = { to: side(d.to_blake2b), back: side(d.to_sha256), pts, asOf: count(d.as_of),
+    need: count(d.confirm_checks), unTo: count(un.to_blake2b), unBack: count(un.to_sha256),
+    flap: count(d.back_and_forth), from: count(first.sha256) };
+  const whole = s.to && s.back && pts.length >= 2 && s.asOf > 0 && s.need > 0 &&
+    [s.to.n, s.to.alive, s.back.n, s.back.alive, s.to.durable, s.to.ip, s.back.durable, s.back.ip,
+      s.unTo, s.unBack, s.flap, s.from]
+      .every(v => v !== null);
+  SWITCHED = whole ? s : null;
+  $("switchedSection").hidden = !whole;
+  if (!whole) return;
+
+  $("swConfirm").textContent = fmt(s.need);
+  $("swTo").textContent = fmt(s.to.n);
+  $("swToNote").textContent = fmt(s.to.alive) + " answered in the last 24 hours";
+  $("swBack").textContent = fmt(s.back.n);
+  $("swBackNote").textContent = fmt(s.back.alive) + " answered in the last 24 hours";
+  const net = s.to.n - s.back.n;
+  $("swNet").textContent = fmt(Math.abs(net));
+  $("swNetK").textContent = net < 0 ? "net move to SHA256" : "net move to BLAKE2b";
+  $("swNetNote").textContent = "as of " + utcLabel(s.asOf);
+  const since = dayLabelFull(new Date(pts[0].ts * 1000));
+  $("swLimits").textContent = "These are reachable addresses, not people, and the daily " +
+    "records start on " + since + ", so anyone who switched before that is missing. A node " +
+    "that changed address when it switched looks like a new node, which makes this a lower " +
+    "bound. Two things can push it the other way: a home IP address handed to someone else can " +
+    "look like a switch, and a node with several addresses counts once for each.";
+  drawSwitchedChart();
+  $("swCap").textContent = "Running total since " + since + ", each switch on the day the " +
+    "crawler first saw it, which can be later than it happened; the last few days can still " +
+    "rise. Tor and I2P addresses normally stay with " +
+    "their owner, so they are the stronger evidence: " + fmt(s.to.durable) + " to BLAKE2b, " +
+    fmt(s.back.durable) + " to SHA256. IPv4 and IPv6: " + fmt(s.to.ip) + " and " +
+    fmt(s.back.ip) + ". Not counted: changes with fewer than " + fmt(s.need) +
+    " answers so far (" + fmt(s.unTo) + " to BLAKE2b, " + fmt(s.unBack) + " to SHA256) and " +
+    fmt(s.flap) + " addresses that went back and forth. For scale, " + fmt(s.from) +
+    " addresses were first seen on SHA256.";
+}
+
+function drawSwitchedChart() {
+  const pts = SWITCHED.pts;
+  // Whole-number gridlines: a count this small cannot have a tick at 6.25.
+  const hi = Math.max(...pts.map(p => Math.max(p.to, p.back)), 1);
+  const step = Math.ceil(chNiceMax(hi / 5));
+  const ticks = [0];
+  while (ticks[ticks.length - 1] < hi) ticks.push(ticks.length * step);
+  drawLineChart($("swHost"), $("swLegend"), pts, [
+    { label: "SHA256 to BLAKE2b", color: "var(--beacon)", at: p => p.to },
+    { label: "BLAKE2b to SHA256", color: "var(--signal)", at: p => p.back }
+  ], { max: ticks[ticks.length - 1], ticks,
+       aria: "Two-line chart: running total of addresses that switched from SHA256 to BLAKE2b " +
+             "and from BLAKE2b to SHA256, by day." });
+}
+
 // ---- Upgrade speed: how long each release took to reach a quarter, half, three quarters ----
 // Reads releases.json, which carries days_to_25 / _50 / _75 and the basis they were measured
 // over. Nothing is recomputed here; the page only decides which rows to show and how to word
@@ -2476,13 +2548,14 @@ function renderUpgrade() {
 let redrawPending = false;
 window.addEventListener("resize", () => {
   if (redrawPending) return;
-  if (!POLICY_SERIES && !SPAM_SERIES && !HISTORY) return;
+  if (!POLICY_SERIES && !SPAM_SERIES && !HISTORY && !SWITCHED) return;
   redrawPending = true;
   requestAnimationFrame(() => {
     redrawPending = false;
     if (POLICY_SERIES) drawPolicyChart();
     if (SPAM_SERIES) drawSpamChart();
     if (HISTORY) drawHistoryCharts();
+    if (SWITCHED) drawSwitchedChart();
   });
 });
 
@@ -2574,6 +2647,12 @@ fetch("history.json?t=" + Date.now())
     }
     const w = $("netMixWrap"); if (w) w.hidden = true;
   });
+
+// switched-nodes.json: optional. Missing or malformed leaves the panel hidden.
+fetch("switched-nodes.json?t=" + Date.now())
+  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+  .then(renderSwitched)
+  .catch(() => { SWITCHED = null; $("switchedSection").hidden = true; });
 
 // Donate: copy the address to the clipboard. Independent of every fetch above, so it works
 // even if the census file never loads. The address is read from the button's own data
