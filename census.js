@@ -149,27 +149,142 @@ function checkStaleness(ts) {
     " ago. The census normally updates hourly, so publishing may be delayed.");
 }
 
-// Headline: every BLAKE2b node that answered the crawler recently, archival AND pruned.
-// The seeder only rates a node "good" if it advertises NODE_NETWORK, so b2b_reachable (still
-// published unchanged for other consumers) leaves pruned nodes out. A sample without the
-// storage_* fields falls back to the old figure and wording rather than showing a partial sum.
-function renderHeadlineCount(d) {
+// ---- the four headline tiles ----
+// There were five, and they double-counted. The headline printed b2b_polled_recently and a
+// "BLAKE2b addresses answered recently" tile printed the same number again; "nodes crawled
+// overall" printed `total`, which is every address the crawler has ever been handed, about
+// 137,000 of which have never answered once, presented as a measurement of the network; and
+// "BLAKE2b nodes ever seen" was a historical total sitting among figures about now (it is in
+// the About section instead).
+//
+// Now: the count answering, how much of it enforces the rule, the tip, and what share of
+// everything answering the crawler is on this chain.
+//
+// Every tile degrades on its own. A sample missing a field prints an em-dash or hides the
+// tile; none of them can print NaN, because every value goes through numOr/fmtOr/pctStr.
+function renderTiles(d) {
+  const recent = numOr(d.b2b_polled_recently, null);
   const a = numOr(d.storage_archival, null), p = numOr(d.storage_pruned, null),
-        o = numOr(d.storage_other, null), good = numOr(d.b2b_reachable, null);
-  const k = document.getElementById("figUpK"), note = document.getElementById("figUpNote");
-  if (a === null || p === null || o === null) {
-    document.getElementById("figUp").textContent = fmtOr(d.b2b_reachable);
-    k.textContent = "BLAKE2b nodes rated good";
-    note.textContent = "by the seeder’s own quality gate";
-    return;
+        o = numOr(d.storage_other, null);
+  const a1 = numOr(d.b2b_answered_1d, null);
+
+  // 1. The count. Falls back to the rated-good figure only when the sample has no
+  //    b2b_polled_recently at all, and says so, rather than silently relabelling it.
+  const haveRecent = recent !== null;
+  $("figUp").textContent = haveRecent ? fmt(recent) : fmtOr(d.b2b_reachable);
+  $("figUpK").textContent = haveRecent
+    ? "BLAKE2b nodes answering now"
+    : "BLAKE2b nodes rated good";
+  // "+N more within 24 h" merges what used to be a separate freshness tile. It is a
+  // difference of two cumulative bands, so it is only shown when both are published.
+  const more = (haveRecent && a1 !== null) ? Math.max(0, a1 - recent) : null;
+  const split = (a === null || p === null)
+    ? ""
+    : fmt(a) + " archival · " + fmt(p) + " pruned" + (o > 0 ? " · " + fmt(o) + " other" : "");
+  $("figUpNote").textContent = [
+    haveRecent ? "answered a handshake within 83 minutes" : "by the seeder’s own quality gate",
+    more === null ? "" : "+" + fmt(more) + " more within 24 hours",
+    split
+  ].filter(Boolean).join(" · ");
+  const med = numOr(d.b2b_poll_age_median, null), p90 = numOr(d.b2b_poll_age_p90, null);
+  const bands = [["within a day", d.b2b_answered_1d], ["within a week", d.b2b_answered_7d],
+                 ["within 30 days", d.b2b_answered_30d]]
+    .map(([lbl, v]) => { const n = numOr(v, null); return n === null ? null : fmt(n) + " " + lbl; })
+    .filter(Boolean);
+  $("figUpWhat").textContent =
+    "“Now” means a completed handshake within " + fmt(POLL_FRESH_SECONDS) + " seconds (83 " +
+    "minutes). Median age since the last answer " +
+    (med === null ? DASH : fmt(Math.round(Math.abs(med) < 0.5 ? 0 : med)) + "s") +
+    ", 90th percentile " +
+    (p90 === null ? DASH : fmt(Math.round(Math.abs(p90) < 0.5 ? 0 : p90)) + "s") + "." +
+    (bands.length ? " Over longer windows: " + bands.join(", ") + "." : "") +
+    " Archival nodes serve the whole chain; pruned nodes serve roughly the last 288 blocks. " +
+    "Both are counted here, and in every panel below.";
+
+  // 2. Readiness. Deliberately the SAME figure the activation section shows, against the
+  //    same rule, so the page never puts two different readiness percentages in front of
+  //    the reader. renderActivation fills the label; this fills the number.
+  const basis = softwareBasis(d);
+  const { cur, next } = policyTargets(d);
+  const tip = numOr(d.max_height, null);
+  const pending = next && next.activation !== null && tip !== null && tip < next.activation;
+  const target = pending ? next : cur;
+  const rd = readiness(basis, target.list);
+  $("figReady").textContent = rd && rd.pct !== null ? pctStr(rd.pct) : DASH;
+  $("figReadyK").textContent = target.name
+    ? "on a release enforcing " + target.name
+    : "on a release enforcing the rule";
+  $("figReadyNote").textContent = !basis
+    ? "no population to measure against in this sample"
+    : rd === null
+      ? "this sample publishes no list of the releases enforcing it"
+      : fmt(rd.ready) + " of " + fmt(basis.total) +
+        (pending ? " · the rule activating next" : " · the rule in force now");
+
+  // 3. The tip.
+  $("figTip").textContent = fmtOr(d.max_height);
+
+  // 4. BLAKE2b share of everything answering the crawler right now. This replaces "nodes
+  //    crawled overall": the denominator is addresses of ANY chain that answered inside the
+  //    same window, not addresses the crawler has ever been told about. Samples published
+  //    before answered_recent_all existed hide the tile rather than fall back to the
+  //    dishonest denominator.
+  const allRecent = numOr(d.answered_recent_all, null);
+  const card = $("figShareCard");
+  const share = (haveRecent && allRecent !== null && allRecent > 0)
+    ? pctOf(recent, allRecent) : null;
+  if (share === null) {
+    card.hidden = true;
+  } else {
+    card.hidden = false;
+    $("figShare").textContent = pctStr(share);
+    $("figShareNote").textContent = fmt(recent) + " of " + fmt(allRecent) +
+      " addresses that answered within 83 minutes";
+    const all30 = numOr(d.answered_30d_all, null);
+    $("figShareWhat").textContent =
+      "Both chains share port 8333, so the crawler meets SHA256d nodes too. This is the " +
+      "BLAKE2b share of the addresses that actually answered it inside the same window." +
+      (all30 === null ? "" : " Over 30 days: " + fmt(all30) + " addresses of either chain " +
+        "answered at least once.") +
+      " It is deliberately not a share of every address the crawler has ever been handed " +
+      (numOr(d.total, null) === null ? "" : "(" + fmt(numOr(d.total, 0)) + ") ") +
+      "— most of those have never answered at all, so that denominator would understate " +
+      "this chain by a wide margin. The crawler also bootstraps from BLAKE2b seeds, so even " +
+      "this figure overstates the BLAKE2b share of the whole Bitcoin network.";
   }
-  document.getElementById("figUp").textContent = fmt(a + p + o);
-  k.textContent = "BLAKE2b nodes reachable";
-  note.textContent = fmt(a) + " archival · " + fmt(p) + " pruned" +
-    (o > 0 ? " · " + fmt(o) + " other" : "") + ". The software table and the readiness figure " +
-    "count all of them; the height table, the network split and the policy chart count only " +
-    "the " + (good === null ? DASH : fmt(good)) + " the seeder rates good, which excludes " +
-    "pruned nodes.";
+
+  // The one scope note, stated once, beside the count it is about.
+  //
+  // "Every panel" is a claim about the sample, not about the page, so it is only made when
+  // the sample actually carries the per-panel splits over the recently-polled set. A sample
+  // published before those fields existed still falls back to the seeder's narrower
+  // rated-good set in the height table and the network split, and each of those panels says
+  // so in its own note: the headline must not contradict them.
+  const sameEverywhere = haveRecent && obj(d.networks_recent) && obj(d.heights_recent);
+  $("scopeNote").textContent = (sameEverywhere
+    ? "Every panel on this page counts the same " + fmt(recent) + " addresses: BLAKE2b nodes " +
+      "that completed a handshake with this crawler in the last 83 minutes, archival and " +
+      "pruned together. "
+    : haveRecent
+    ? "The count above is the " + fmt(recent) + " BLAKE2b nodes that completed a handshake " +
+      "with this crawler in the last 83 minutes, archival and pruned together. This sample " +
+      "predates some of the per-panel splits over that set, so the panels that say so still " +
+      "count the seeder's narrower rated-good set. "
+    : "Every panel on this page counts the same population. ") +
+    "It counts addresses, not machines — a node reachable on clearnet, Tor and I2P at once is " +
+    "counted once per address — and a crawler only sees nodes that accept incoming " +
+    "connections, so every figure here is a lower bound measured by one crawler.";
+
+  // "Ever seen" kept, as history rather than as a headline figure.
+  const ever = numOr(d.b2b, null), everAll = numOr(d.total, null);
+  const li = $("aboutEverSeen");
+  if (li) {
+    li.textContent = ever === null ? "" :
+      "The crawler remembers " + fmt(ever) + " BLAKE2b addresses it has completed a handshake " +
+      "with at some point" + (everAll === null ? "" : ", out of " + fmt(everAll) +
+        " addresses of either chain it has ever tried") + ". That is a running total, not a " +
+      "count of nodes online, so it is not among the figures at the top of the page.";
+  }
 }
 
 function render(d) {
@@ -178,22 +293,22 @@ function render(d) {
   document.getElementById("stamp").textContent = stampTs === null ? DASH
     : new Date(stampTs * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC";
   if (stampTs !== null) checkStaleness(stampTs);
-  renderHeadlineCount(d);
-  document.getElementById("figB2").textContent = fmtOr(d.b2b);
-  document.getElementById("figCrawl").textContent = fmtOr(d.total);
-  document.getElementById("figTip").textContent = fmtOr(d.max_height);
+  renderTiles(d);
 
   renderSoftware();
   renderVersionPie();
   renderActivation();
   renderHeights(d);
   renderNetworks(d);
-  renderContextTiles(d);
+  renderReliability(d);
   // The policy chart may already have drawn from policy-history.json before this fetch
   // landed. It needs a redraw because its legend falls back to the policy names in THIS
   // file when policies.json did not load (see pcLabel), and without the redraw that
   // fallback would only ever apply on the slower of the two orderings.
   if (POLICY_SERIES) drawPolicyChart();
+  // The history charts carry a network-mix panel inside the networks section, which
+  // renderNetworks has just rebuilt, so redraw them if their fetch landed first.
+  if (HISTORY) drawHistoryCharts();
 }
 
 // ---- which population a figure is counted over ----
@@ -224,8 +339,7 @@ function softwareBasis(d) {
     const total = a + p + o;
     if (rows.length && total > 0) {
       return { kind: "storage", rows, archival: a, pruned: p, other: o, total,
-               label: "BLAKE2b nodes polled in the last " +
-                      fmt(POLL_FRESH_SECONDS / 60 | 0) + " minutes" };
+               label: "BLAKE2b nodes answering now" };
     }
   }
   const ver = obj(d.versions);
@@ -321,8 +435,13 @@ function releaseTag(ua) {
 function renderNetworks(d) {
   const sec = $("networksSection");
   if (!sec) return;
-  const net = (d.networks && typeof d.networks === "object" && !Array.isArray(d.networks))
-    ? d.networks : null;
+  // networks_recent is the split over the population every other panel counts. `networks`
+  // is the older one over the seeder's rated-good set, kept as the fallback for samples
+  // published before the seed emitted the newer field; the caption says which is in use, so
+  // the count under the bars can always be reconciled with the headline.
+  const nr = obj(d.networks_recent), ng = obj(d.networks);
+  const net = nr || ng;
+  const basis = nr ? "recent" : ng ? "good" : null;
   const KNOWN = ["tor", "i2p", "ipv4", "ipv6"];
   const rows = net ? [
     ["Tor (v3 onion)", "tor"],
@@ -351,19 +470,76 @@ function renderNetworks(d) {
     el("span", { class: "bar-val" }, fmt(n) + "  ·  " + (n / total * 100).toFixed(1) + "%"),
     el("span", { class: "bar-track" },
       el("span", { class: "bar-fill", style: "width:" + (n / max * 100).toFixed(1) + "%" })))));
-  $("networkNote").textContent = "Counts the " + fmt(total) + " BLAKE2b nodes the seeder " +
-    "rates good, which excludes pruned nodes, not the wider recently-polled base used by " +
-    "the software table.";
+  $("networkNote").textContent = basis === "recent"
+    ? "Counts the " + fmt(total) + " BLAKE2b nodes answering now — the same population as " +
+      "every other panel. Tor and I2P are measured, not estimated."
+    : "This sample predates the per-network split over the nodes answering now, so these " +
+      "bars count the " + fmt(total) + " nodes the seeder rates good, which excludes pruned " +
+      "nodes. They will match the headline count as soon as the seed publishes the newer " +
+      "field.";
+}
+
+// ---- Node reliability: the crawler's own 30-day uptime record, in bands ----
+// Drawn with the same bars as the network split, over the same population, so the two read
+// as one pair. Absent in samples written before the field existed: the section hides rather
+// than rendering an empty or zeroed panel.
+function renderReliability(d) {
+  const sec = $("reliabilitySection");
+  if (!sec) return;
+  const u = obj(d.uptime30d_recent);
+  const ROWS = [
+    ["Reachable 99% of the last 30 days or more", "p99"],
+    ["90 to 99%", "p90"],
+    ["50 to 90%", "p50"],
+    ["Under 50%", "low"]
+  ];
+  const rows = u ? ROWS.map(([label, k]) => [label, Math.max(0, numOr(u[k], 0))]) : [];
+  // Anything under a key this page does not know about -- a band added to seed-census later
+  // -- is collected rather than dropped, so the caption's total is the sum of what is shown.
+  if (u) {
+    let other = 0;
+    for (const [k, v] of Object.entries(u)) {
+      if (!ROWS.some(r => r[1] === k)) other += Math.max(0, numOr(v, 0));
+    }
+    if (other > 0) rows.push(["Other bands", other]);
+  }
+  const total = rows.reduce((s, r) => s + r[1], 0);
+  if (!u || total <= 0) { sec.hidden = true; return; }
+  sec.hidden = false;
+  // NOT sorted by size: these are ordered bands and reordering them would make the shape of
+  // the distribution unreadable.
+  const max = Math.max(...rows.map(r => r[1]), 1);
+  $("reliabilityBars").replaceChildren(...rows.map(([label, n]) => el("div", { class: "bar-row" },
+    el("span", { class: "bar-label" }, label),
+    el("span", { class: "bar-val" }, fmt(n) + "  ·  " + (n / total * 100).toFixed(1) + "%"),
+    el("span", { class: "bar-track" },
+      el("span", { class: "bar-fill", style: "width:" + (n / max * 100).toFixed(1) + "%" })))));
+  $("reliabilityNote").textContent = "Counts the " + fmt(total) + " BLAKE2b nodes answering " +
+    "now, by the crawler’s own 30-day uptime average for each address. " +
+    "Read the bottom bands carefully: the seed counts the time before it first knew an " +
+    "address as downtime (see the LionSeed commit “count time before a node was known as " +
+    "downtime”), so a node the crawler met a week ago reads near 25% however reliable it has " +
+    "been since. A new node and an unreliable one look the same here.";
 }
 
 // ---- Are nodes agreeing on the chain? (aggregate + split by enforcement status) ----
 function renderHeights(d) {
-  const h = (d.heights && typeof d.heights === "object") ? d.heights : {};
-  const hbe = (d.heights_by_enforcement && typeof d.heights_by_enforcement === "object" &&
-               !Array.isArray(d.heights_by_enforcement)) ? d.heights_by_enforcement : null;
+  // Both views are published. heights_recent / heights_by_enforcement_recent are over the
+  // population every other panel counts; heights / heights_by_enforcement are the older
+  // rated-good pair, kept as the fallback for samples that predate the newer fields.
+  //
+  // The aggregate and the split are chosen TOGETHER, from the same basis, so the "All"
+  // column can never be a different population from the two beside it. If the newer
+  // aggregate exists but the newer split does not, the newer aggregate is still used and
+  // the split columns render as em-dashes, which is what they mean.
+  const hRecent = obj(d.heights_recent), hGood = obj(d.heights);
+  const recentBasis = hRecent !== null;
+  const h = hRecent || hGood || {};
+  const hbe = recentBasis
+    ? obj(d.heights_by_enforcement_recent)
+    : obj(d.heights_by_enforcement);
   // The two groups are read independently: one can be published while the other is not.
-  const grp = k => (hbe && hbe[k] && typeof hbe[k] === "object" && !Array.isArray(hbe[k]))
-    ? hbe[k] : null;
+  const grp = k => (hbe && obj(hbe[k])) ? hbe[k] : null;
   const en = grp("enforcing"), ne = grp("not_enforcing");
 
   // heights_by_enforcement is scored by the publisher against the policy IN FORCE at this
@@ -383,16 +559,38 @@ function renderHeights(d) {
   // "published as none" are different claims.
   const cell = (g, k) => g ? fmtOr(g[k]) : DASH;
 
-  $("heightRows").replaceChildren(...[
-    ["At the highest block seen", "tip"],
-    ["Within 6 blocks", "near"],
-    ["Within 144 blocks (about a day)", "day"],
-    ["More than 144 blocks behind", "behind"]
-  ].map(([l, k]) => el("tr", null,
+  // ---- which rows to show ----
+  // The table was four fixed rows and, on a healthy network, the bottom two were a wall of
+  // zeros in every column: four rows of which two carried no information. The split between
+  // "within a day" and "more than a day" is the whole signal WHEN there is lag, and says
+  // nothing when there is none, so it is made only when both halves are non-zero somewhere.
+  // Otherwise they collapse into one "more than 6 blocks behind" row carrying their sum.
+  //
+  // tip and near are always shown even at zero: "nothing is at the tip" is itself the
+  // alarming case the panel exists to surface, and a missing row would hide it.
+  const groups = [h, en, ne].filter(Boolean);
+  const anyIn = k => groups.some(g => numOr(g[k], 0) > 0);
+  const splitTail = anyIn("day") && anyIn("behind");
+  const sumCell = (g, keys) => {
+    if (!g) return DASH;
+    let t = 0;
+    for (const k of keys) { const v = numOr(g[k], null); if (v === null) return DASH; t += v; }
+    return fmt(t);
+  };
+  const rows = splitTail
+    ? [["At the highest block seen", ["tip"]],
+       ["Within 6 blocks", ["near"]],
+       ["Within 144 blocks (about a day)", ["day"]],
+       ["More than 144 blocks behind", ["behind"]]]
+    : [["At the highest block seen", ["tip"]],
+       ["Within 6 blocks", ["near"]],
+       ["More than 6 blocks behind", ["day", "behind"]]];
+
+  $("heightRows").replaceChildren(...rows.map(([l, keys]) => el("tr", null,
     el("td", null, l),
-    el("td", { class: "n" }, fmtOr(h[k])),
-    el("td", { class: "n" }, cell(en, k)),
-    el("td", { class: "n" }, cell(ne, k)))));
+    el("td", { class: "n" }, sumCell(h, keys)),
+    el("td", { class: "n" }, sumCell(en, keys)),
+    el("td", { class: "n" }, sumCell(ne, keys)))));
 
   // Conclusion derived from this render's data — nothing about it is hardcoded.
   const nb = ne ? numOr(ne.behind, null) : null;
@@ -424,21 +622,39 @@ function renderHeights(d) {
   }
   $("divergeNote").textContent = msg;
 
-  // Which population this table is counted over, stated with the count rather than left to
-  // the reader to infer from the headline tile.
-  const good = numOr(d.b2b_reachable, null);
-  $("heightsBase").textContent = (good === null
-    ? "Counts the BLAKE2b nodes the seeder rates good"
-    : "Counts the " + fmt(good) + " BLAKE2b nodes the seeder rates good") +
-    ", which excludes pruned nodes, not the wider recently-polled base used by the software " +
-    "table above. The enforcing split here is against " +
-    (polShort ? "the " + polShort + " rule, which is in force now" :
-      "the rule in force now") +
-    ", while the activation section below counts readiness for the next rule, so the two " +
-    "enforcing figures on this page are not the same measurement.";
+  // Which population, and which rule. Both are derived from this render's own data: the
+  // text used to claim the table was on the rated-good set (it follows the published basis
+  // now), to point at "the activation section below" (it is above), and to say that section
+  // counted readiness for "the next rule" even when the sample publishes next_policy: null,
+  // in which case there is no next rule and the two figures are the same measurement.
+  const total = [["tip"], ["near"], ["day"], ["behind"]]
+    .reduce((s, [k]) => s + numOr(h[k], 0), 0);
+  const { cur, next } = policyTargets(d);
+  const tip = numOr(d.max_height, null);
+  const pending = next && next.activation !== null && tip !== null && tip < next.activation;
+  const ruleHere = polShort ? "the " + polShort + " rule" : "the rule in force now";
+  $("heightsBase").textContent =
+    (recentBasis
+      ? "Counts the " + fmt(total) + " BLAKE2b nodes answering now — the same population as " +
+        "every other panel."
+      : "This sample predates the height split over the nodes answering now, so this table " +
+        "counts the " + fmt(total) + " nodes the seeder rates good, which excludes pruned " +
+        "nodes.") +
+    " The enforcing columns are scored against " + ruleHere + ", which is in force now" +
+    (pending
+      ? ", while the activation section at the top of the page counts readiness for " +
+        (next.name || "the rule activating next") + ", so those two percentages are not the " +
+        "same measurement."
+      : ". No further rule has been scheduled in the published sample, so this is the same " +
+        "rule the activation section at the top of the page counts readiness for.") +
+    (hbe ? "" : " This sample publishes no enforcement split over this population, so those " +
+      "two columns are em-dashes.");
 }
 
-// ---- Two context tiles: BLAKE2b share of the crawl, and measurement freshness ----
+// The crawler's freshness window: a node is "answering now" if its last successful handshake
+// is younger than this. It dates from the previous seeder and is kept so the series stays
+// comparable. seed-census uses the same 4980 to build b2b_polled_recently and every
+// *_recent field, so this constant and that one must not drift apart.
 const POLL_FRESH_SECONDS = 4980;
 function pctOf(a, b) {
   const x = numOr(a, null), y = numOr(b, null);
@@ -449,60 +665,6 @@ function pctOf(a, b) {
 // Values under 1% keep one decimal so a small-but-real share never reads as zero.
 const pctStr = p => p === null ? DASH
   : (p > 0 && p < 1 ? p.toFixed(1) : String(Math.round(p))) + "%";
-
-// The BLAKE2b share of the whole crawl used to be its own tile saying the same thing as
-// this one with a percentage instead of a count. It is now the note under the count.
-function renderContextTiles(d) {
-  // The rated-good share of BLAKE2b nodes used to be quoted here too; LionSeed only rates
-  // BLAKE2b nodes good, so it was always 100% and said nothing.
-  const shareAll = pctOf(d.b2b, d.total);
-  $("figB2Note").textContent = "including ones not heard from recently" +
-    (shareAll === null ? "" : " · " + pctStr(shareAll) + " of the " + fmtOr(d.total) + " nodes crawled");
-  $("figB2Bias").textContent =
-    "Every BLAKE2b node the crawler has completed a handshake with and still remembers, " +
-    "however long ago. It is not a count of nodes online now; nodes that went offline or " +
-    "changed address stay in it. The headline figure is the online count. " +
-    (shareAll === null ? "" : pctStr(shareAll) + " of every node this crawler has tried " +
-      "is a BLAKE2b node. ") +
-    "The crawler bootstraps from BLAKE2b seeds, so that is not an unbiased sample of the " +
-    "whole Bitcoin network. It overstates the BLAKE2b share of it.";
-
-  // Freshness. This tile used to print b2b_polled_recently / b2b as "41% of BLAKE2b nodes
-  // were polled recently", which read as a polling rate and was not one: b2b is every fork
-  // ADDRESS the seeder has ever completed a handshake with, including long-dead ones, and
-  // the seeder re-checks every one of them every 15 minutes. The missing share was addresses
-  // that no longer answer, not addresses left unpolled. So the count is the figure now, with
-  // the next band as context and no percentage of a denominator that means something else.
-  const recent = numOr(d.b2b_polled_recently, null);
-  const a1 = numOr(d.b2b_answered_1d, null);
-  const a7 = numOr(d.b2b_answered_7d, null);
-  const a30 = numOr(d.b2b_answered_30d, null);
-  const med = numOr(d.b2b_poll_age_median, null);
-  const p90 = numOr(d.b2b_poll_age_p90, null);
-  $("figFresh").textContent = fmtOr(recent);
-  $("figFreshK").textContent = "BLAKE2b addresses answered recently";
-  // A sample written before the bands existed shows the count alone rather than the old
-  // percentage: a figure with no honest denominator is better left out than restated.
-  const more = (recent !== null && a1 !== null) ? Math.max(0, a1 - recent) : null;
-  $("figFreshSub").textContent = "within 83 minutes" +
-    (more === null ? "" : " · +" + fmt(more) + " more within 24 hours");
-  const bands = (a1 === null || a7 === null || a30 === null) ? ""
-    : " Over longer windows: " + fmt(a1) + " answered within a day, " + fmt(a7) +
-      " within a week and " + fmt(a30) + " within 30 days.";
-  $("figFreshNote").textContent =
-    "“Recently” means within " + fmt(POLL_FRESH_SECONDS) + " seconds (83 minutes). That " +
-    "window dates from the previous seeder and is kept so the series stays comparable; " +
-    "the current seeder rates a node good only if it answered within the last hour. Median age " +
-    (med === null ? DASH : fmt(Math.round(Math.abs(med) < 0.5 ? 0 : med)) + "s") +
-    ", 90th percentile " +
-    (p90 === null ? DASH : fmt(Math.round(Math.abs(p90) < 0.5 ? 0 : p90)) + "s") + "." +
-    bands +
-    " This counts addresses, not machines: a node reachable on clearnet, Tor and I2P at once " +
-    "is counted once per address. It is deliberately not shown as a share of the " +
-    "“ever seen” figure above — the seeder re-checks every address it knows every 15 " +
-    "minutes, so the difference is addresses that no longer answer (dead IPs, a changed ISP " +
-    "address, a rotated I2P destination), not addresses it failed to poll.";
-}
 
 // ---- Activation section: generic over whatever policies.json / the publisher say ----
 // Nothing here names a rule. The title, the labels and the readiness list all come from the
@@ -515,7 +677,7 @@ function renderActivation() {
   const basis = softwareBasis(d);
   const { cur, next } = policyTargets(d);
 
-  const title = $("actTitle"), windowLine = $("actWindowLine"), risk = $("actRisk");
+  const title = $("actTitle"), windowLine = $("actWindowLine");
   const setTile = (id, big, lbl, sub) => {
     $(id).textContent = big;
     $(id + "Lbl").textContent = lbl;
@@ -551,7 +713,7 @@ function renderActivation() {
     setTile("cdBlocks", DASH, "blocks remaining", "");
     setTile("cdDays", DASH, "days, at ~10 min/block", "");
     setTile("cdReady", readyPct, readyLbl, readySub);
-    renderNotEnforcing(basis, rd, named, risk);
+    renderNotEnforcing(basis, rd, named);
     return;
   }
 
@@ -576,7 +738,7 @@ function renderActivation() {
     setTile("cdBlocks", fmt(remaining), "blocks remaining", "");
     setTile("cdDays", days(remaining), "days, at ~10 min/block", "");
     setTile("cdReady", readyPct, readyLbl, readySub);
-    renderNotEnforcing(basis, rd, named, risk);
+    renderNotEnforcing(basis, rd, named);
     return;
   }
 
@@ -603,7 +765,7 @@ function renderActivation() {
     setTile("cdDays", fmt(left), "days until RDTS expires on " + utcDate(target.endTime),
       "the end is set by time (median time past), not by a block height");
     setTile("cdReady", readyPct, readyLbl, readySub);
-    renderNotEnforcing(basis, rd, named, risk);
+    renderNotEnforcing(basis, rd, named);
     return;
   }
 
@@ -630,24 +792,31 @@ function renderActivation() {
   }
 
   setTile("cdReady", readyPct, readyLbl, readySub);
-  renderNotEnforcing(basis, rd, named, risk);
+  renderNotEnforcing(basis, rd, named);
 }
 
-// The headline not-enforcing count. The per-version list that used to sit under it is gone:
-// it is a column in the software table now, over the same population.
-function renderNotEnforcing(basis, rd, named, risk) {
-  if (!basis || rd === null) { risk.hidden = true; return; }
-  risk.hidden = false;
-  $("actRiskHead").textContent = named
-    ? "BLAKE2b nodes not on a release enforcing " + named
-    : "BLAKE2b nodes not on a release enforcing the rule";
-  $("neCount").textContent = basis.total > 0 ? fmt(rd.notReady) : DASH;
-  $("neCountLbl").textContent = basis.total > 0
-    ? "of the " + fmt(basis.total) + " " + basis.label
-    : "no BLAKE2b nodes counted, so there is nothing to measure against";
-  $("neNote").textContent = "Counts come from the user agent each node reported, matched " +
-    "against the list of enforcing releases in the published sample. Which release each " +
-    "node runs is in the software table below. A node on an older release is only on a " +
+// The not-enforcing count, as ONE line.
+//
+// It used to be a bordered sub-panel of its own, with its own heading, its own big numeral
+// and three lines of explanation, saying 1,457 minus 1,276. The readiness tile beside it
+// already gave the share, the software table gives the per-release breakdown, and the
+// subtraction is not a third finding.
+function renderNotEnforcing(basis, rd, named) {
+  const line = $("neNote");
+  if (!line) return;
+  if (!basis || rd === null || !(basis.total > 0)) {
+    line.textContent = !basis
+      ? "This sample publishes no per-release counts, so there is nothing to measure " +
+        "readiness against."
+      : "This sample publishes no list of the releases enforcing this rule, so readiness " +
+        "cannot be scored from it.";
+    return;
+  }
+  line.textContent = fmt(rd.notReady) + " of the " + fmt(basis.total) + " " + basis.label +
+    (rd.notReady === 1 ? " is" : " are") + " not on a release enforcing " +
+    (named || "the rule") + ". Which release each node runs is in the software table below. " +
+    "Counts come from the user agent each node reported, matched against the list of " +
+    "enforcing releases in the published sample. A node on an older release is only on a " +
     "different chain once a block actually breaks the rule.";
 }
 
@@ -1127,9 +1296,18 @@ function renderPolicyHistory(h, labels) {
     const ts = numOr(raw.ts, null);
     if (ts === null || ts <= 0) continue;
     const reach = Math.max(0, numOr(raw.b2b_reachable, 0));
-    if (reach <= 0) continue;  // no denominator to divide by -> leave it out, never a fake 0%
-    const b = (raw.buckets && typeof raw.buckets === "object" && !Array.isArray(raw.buckets)) ? raw.buckets : {};
-    pts.push({ ts, reach, buckets: b });
+    // buckets_recent / total_recent are the same grouping over the population every other
+    // panel counts; buckets is the older rated-good view, which excludes pruned nodes and is
+    // the fallback for points published before the newer pair existed. Preferred per point,
+    // and the basis is kept so the sample where the two meet can be marked: the share steps
+    // there, and that step is a change of measurement, not of adoption.
+    const br = obj(raw.buckets_recent), tr = Math.max(0, numOr(raw.total_recent, 0));
+    const bg = obj(raw.buckets);
+    let buckets, denom, basis;
+    if (br && tr > 0) { buckets = br; denom = tr; basis = "recent"; }
+    else if (bg && reach > 0) { buckets = bg; denom = reach; basis = "good"; }
+    else continue;  // no denominator to divide by -> leave it out, never a fake 0%
+    pts.push({ ts, reach, buckets, denom, basis });
   }
   pts.sort((a, b) => a.ts - b.ts);
   if (pts.length < 2) { sec.hidden = true; return; }
@@ -1137,7 +1315,13 @@ function renderPolicyHistory(h, labels) {
   if (pts.some(p => "pre" in p.buckets)) ids.push("pre");
   for (const p of pts) for (const k of Object.keys(p.buckets)) if (!ids.includes(k)) ids.push(k);
   if (!ids.length) { sec.hidden = true; return; }
-  POLICY_SERIES = { pts, ids, labels: labels || {} };
+  // The first point on the wider basis, when the series carries both. Drawn as a dashed
+  // rule and named in the caption.
+  let switchTs = null;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].basis === "recent" && pts[i - 1].basis === "good") { switchTs = pts[i].ts; break; }
+  }
+  POLICY_SERIES = { pts, ids, labels: labels || {}, switchTs };
   sec.hidden = false;
   drawPolicyChart();
 }
@@ -1158,7 +1342,8 @@ function drawPolicyChart() {
   const X = ts => padL + (ts - t0) / spanT * pw;
   const Y = pct => padT + (1 - clamp(pct, 0, 100) / 100) * ph;
   const shareAt = (p, id) => {
-    const tot = Object.values(p.buckets).reduce((s, v) => s + Math.max(0, numOr(v, 0)), 0) || p.reach || 1;
+    const tot = Object.values(p.buckets).reduce((s, v) => s + Math.max(0, numOr(v, 0)), 0) ||
+      p.denom || p.reach || 1;
     return Math.max(0, numOr(p.buckets[id], 0)) / tot * 100;
   };
 
@@ -1204,9 +1389,17 @@ function drawPolicyChart() {
     }
     legend.push({ id, col, pct: shareAt(last, id) });
   });
+  // The sample where the denominator widened from the rated-good set to the nodes answering
+  // now. Same dashing as a release marker, because it is the same kind of annotation: an
+  // event on the time axis that explains a step in the lines.
+  const sw = POLICY_SERIES.switchTs;
+  if (sw && sw > t0 && sw <= t1) {
+    markers += '<line class="ch-mark" x1="' + n1(X(sw)) + '" y1="' + padT + '" x2="' +
+      n1(X(sw)) + '" y2="' + n1(padT + ph) + '"/>';
+  }
 
-  const aria = "Multi-line chart: rated-good BLAKE2b nodes grouped by the newest policy their " +
-    "software enforces, each a percentage of the rated-good total, over time, the groups summing to 100.";
+  const aria = "Multi-line chart: BLAKE2b nodes grouped by the newest policy their " +
+    "software enforces, each a percentage of the total, over time, the groups summing to 100.";
   host.insertAdjacentHTML("afterbegin",
     '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' +
     esc(aria) + '">' + grid + xax + markers + lines + "</svg>");
@@ -1223,11 +1416,16 @@ function drawPolicyChart() {
   const last = pts[pts.length - 1];
   $("pcCap").textContent = fmt(pts.length) + " samples, " + utcLabel(pts[0].ts) + " to " +
     utcLabel(last.ts) + ". Each node counted once, in the newest policy its software " +
-    "enforces, as a share of the " + fmt(last.reach) + " BLAKE2b nodes the seeder rated " +
-    "good at the latest sample — not the wider recently-polled base used by the software " +
-    "table, so pruned nodes are not in this chart. A lower bound measured by one crawler. " +
+    "enforces, as a share of the " + fmt(last.denom) + " " +
+    (last.basis === "recent" ? "BLAKE2b nodes answering now" :
+      "BLAKE2b nodes the seeder rated good") + " at the latest sample. " +
     "Dashed lines mark the first time the crawler saw a final (non-candidate) build of each " +
-    "policy's release.";
+    "policy's release" +
+    (sw && sw > t0 && sw <= t1
+      ? ", and " + utcLabel(sw) + ", where the denominator widens from the seeder's " +
+        "rated-good set to every node answering: pruned nodes enter the chart there, so a " +
+        "share can step at that sample. That is a change of measurement, not of adoption."
+      : ".");
 }
 
 // ---- spam share and node versions (spam-share.json) ----
@@ -1295,21 +1493,28 @@ function renderSpamShare(d) {
     if (dn === null) continue;
     const n = numOr(r.n, 0);
     const w = pct(r.w), m = pct(r.m);
-    let s = null;
-    if (Array.isArray(r.s) && r.s.length === groups.length) {
-      const t = r.s.map(pct);
-      if (t.every(x => x !== null)) s = t;
-    }
-    const c = numOr(r.c, null);
-    rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0, s,
+    // s2 / c2 are the version shares over the population every other panel counts
+    // (archival and pruned together); s / c are the older rated-good pair. Preferred per
+    // day, so a series that spans the changeover draws the wider basis wherever it exists
+    // and the older one before that. sb records which, so the step can be marked.
+    const shares = v => {
+      if (!Array.isArray(v) || v.length !== groups.length) return null;
+      const t = v.map(pct);
+      return t.every(x => x !== null) ? t : null;
+    };
+    const sRecent = shares(r.s2), sGood = shares(r.s);
+    const s = sRecent || sGood;
+    const sb = s === null ? null : (sRecent ? "recent" : "good");
+    const c = numOr(sRecent ? r.c2 : r.c, null);
+    rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0, s, sb,
                    c: s && c !== null && c > 0 ? c : null, t: n > 0 && w !== null ? tArr(r.t) : null });
   }
   const keys = [...rows.keys()].sort((a, b) => a - b);
   const days = [];
   if (groups.length && keys.length && keys[keys.length - 1] - keys[0] < 3000) {
     for (let k = keys[0]; k <= keys[keys.length - 1]; k++) {
-      const r = rows.get(k) || { w: null, m: null, n: 0, s: null, c: null, t: null };
-      days.push({ date: ssIso(k), w: r.w, m: r.m, n: r.n, s: r.s, c: r.c, t: r.t });
+      const r = rows.get(k) || { w: null, m: null, n: 0, s: null, sb: null, c: null, t: null };
+      days.push({ date: ssIso(k), w: r.w, m: r.m, n: r.n, s: r.s, sb: r.sb, c: r.c, t: r.t });
     }
   }
   const haveChart = days.filter(x => x.w !== null).length >= 2;
@@ -1364,9 +1569,22 @@ function renderSpamShare(d) {
   const lb = obj(d.latest_block) ? d.latest_block : null;
   const height = lb ? numOr(lb.height, null) : null;
   const btime = lb ? numOr(lb.time, null) : null;
+  // The first day drawn on the wider population, when the series carries both. Marked with
+  // the same dashing as a release marker and named in the note under the chart.
+  let switchIdx = -1, prevBasis = null;
+  for (let i = 0; i < days.length; i++) {
+    if (!days[i].s) continue;
+    if (prevBasis === "good" && days[i].sb === "recent") { switchIdx = i; break; }
+    prevBasis = days[i].sb;
+  }
+  const lastBasis = (() => {
+    for (let i = days.length - 1; i >= 0; i--) if (days[i].s) return days[i].sb;
+    return null;
+  })();
   SPAM_SERIES = {
     days, idx, groups: haveChart ? groups : [], markers, eras, haveChart,
-    types: haveTypes ? types : [], newTypes, last24t,
+    types: haveTypes ? types : [], newTypes, last24t, switchIdx, lastBasis,
+    smallBelow,
     grader: gv, last24: obj(d.last24h) ? frac(d.last24h.share) : null,
     btime: btime !== null && btime > 0 ? btime : null,
     height: height !== null && height > 0 ? Math.floor(height) : null,
@@ -1494,7 +1712,9 @@ function drawSpamChart() {
   yaxis([0, 50, 100], Yv);
   const title = (y, text) => svg.appendChild(ssSvg("text", { x: ml, y, "text-anchor": "start", class: "ch-axis", style: halo }, text));
   title(top.y - 6, "Spam share (weighted)");
-  title(bot.y - 6, "Share of rated-good nodes by version");
+  title(bot.y - 6, S.lastBasis === "recent"
+    ? "Share of nodes answering, by version"
+    : "Share of rated-good nodes by version");
 
   // x ticks: the 1st and 15th of each month, as many as fit
   const yb = bot.y + bot.h;
@@ -1552,6 +1772,13 @@ function drawSpamChart() {
       svg.appendChild(ssSvg("text", { x: (x0 + x1) / 2, y: bot.y + bot.h / 2 + 9, "text-anchor": "middle", class: "ch-axis" }, "data yet"));
     }
     gi0 = gi1 + 1;
+  }
+  // The day the version stack changed population. Drawn across the bottom panel only: the
+  // spam line above is unaffected by it.
+  if (S.switchIdx > 0) {
+    const sx = X(S.switchIdx) - step / 2;
+    svg.appendChild(ssSvg("line", { x1: sx, x2: sx, y1: bot.y, y2: bot.y + bot.h,
+      stroke: "var(--text-2)", "stroke-width": 1.5, "stroke-dasharray": "4 4" }));
   }
   // small census sample
   if (S.firstS >= 0 && S.smallEnd >= S.firstS) {
@@ -1664,17 +1891,31 @@ function drawSpamChart() {
 
   ssLegend(S);
   ssEraTable(S);
-  // thin-series note, computed from the data
-  let pm = 0, om = 0;
-  for (const x of days) {
+  // Thin-series note, computed from the data.
+  //
+  // The peaks SKIP the hatched days -- the run at the start of the series where the census
+  // knew fewer than small_below nodes. "other (hatched grey) peaks at 100.0%" was literally
+  // true and completely misleading: it was 100% of about 30 nodes on the first day the
+  // census ran, before any of this chain's releases existed. The software table already
+  // drops peak shares under 50 nodes for exactly this reason; this is the same rule in the
+  // same place, applied to the same kind of claim.
+  const pi = S.groups.indexOf("Plumb"), oi = S.groups.indexOf("other");
+  let pm = 0, om = 0, skipped = 0;
+  for (let i = 0; i < days.length; i++) {
+    const x = days[i];
     if (!x.s) continue;
-    const pi = S.groups.indexOf("Plumb"), oi = S.groups.indexOf("other");
+    if (S.firstS >= 0 && i >= S.firstS && i <= S.smallEnd) { skipped++; continue; }
     if (pi >= 0) pm = Math.max(pm, x.s[pi]);
     if (oi >= 0) om = Math.max(om, x.s[oi]);
   }
   const bits = [];
   if (S.groups.includes("Plumb")) bits.push("Plumb (violet) peaks at " + pm.toFixed(1) + "% of nodes");
   if (S.groups.includes("other")) bits.push((bits.length ? "other (hatched grey)" : "Other (hatched grey)") + " at " + om.toFixed(1) + "%");
+  if (bits.length && skipped > 0) {
+    bits[bits.length - 1] += " (ignoring the " + fmt(skipped) +
+      " hatched small-sample day" + (skipped === 1 ? "" : "s") + ", where a share off a " +
+      "handful of nodes says nothing)";
+  }
   const thin = pm < 10 && om < 10 && bits.length;
   const tnote = !S.types.length ? "" :
     "Spam is split by kind where cesspool.lol names it; unknown (red) is spam it has no kind for, so a jump there, or a kind that was never seen before, is the first sign of a new spam method." +
@@ -1683,7 +1924,11 @@ function drawSpamChart() {
   $("ssHint").textContent = tnote + (bits.length ?bits.join(" and ") + (thin
     ? ", so both are thin bands at the very top of the stack, drawn with their own colour outline. "
     : ". ") : "") + "Exact values are in the readout." +
-    (S.firstS > 0 ? " No version data before " + days[S.firstS].date + "." : "");
+    (S.firstS > 0 ? " No version data before " + days[S.firstS].date + "." : "") +
+    (S.switchIdx > 0 ? " The dashed line in the lower panel is " + days[S.switchIdx].date +
+      ", where the version shares start counting every node answering rather than only the " +
+      "seeder's rated-good set: pruned nodes enter the stack there, so a band can step at " +
+      "that day. That is a change of measurement, not of adoption." : "");
 }
 
 function ssPlace() {
@@ -1703,7 +1948,8 @@ function ssReadout(S, d, i) {
   const mk = S.markers.find(m => m.date === d.date);
   if (mk) hd.append(el("span", { class: "note" }, "first seen by the census: " + mk.v));
   if (d.s && i >= S.firstS && i <= S.smallEnd) hd.append(el("span", { class: "note" }, "small census sample (" + fmt(d.c) + " nodes)"));
-  else if (d.c !== null) hd.append(el("span", { class: "note" }, fmt(d.c) + " rated-good nodes"));
+  else if (d.c !== null) hd.append(el("span", { class: "note" }, fmt(d.c) +
+    (d.sb === "recent" ? " nodes answering" : " rated-good nodes")));
   const sp = el("div", { class: "spam" });
   if (d.w === null) sp.append(el("span", null, "no graded blocks this day"));
   else {
@@ -1791,15 +2037,318 @@ function drawSpamHeadline(S) {
   $("ssNow").replaceChildren(...nodes);
 }
 
+// ---- history.json: nodes over time, network mix over time, archival vs pruned ----
+// One shared line-chart drawer for all three, built to the same recipe drawPolicyChart uses
+// (same ch-grid / ch-axis / pc-line / pc-dot classes, same tick rule, same dashed ch-mark
+// annotation, same largest-remainder legend), so a reader cannot tell which function drew
+// which chart. No library: the page ships one script and a strict CSP.
+let HISTORY = null;          // validated history.json points, oldest first
+
+// A round upper bound at or above v: 1, 2 or 5 times a power of ten. Keeps the four gridline
+// labels readable instead of 1,457 / 1,092 / 728 / 364.
+function chNiceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * p) return m * p;
+  return 10 * p;
+}
+
+// pts: [{ts}] oldest first. series: [{label, color, at(p) -> number | null}]. A null breaks
+// the line rather than drawing through a gap as if the value had been measured there.
+// opts: {max, ticks, fmtVal, aria, marks: [{ts}], dash: bool}
+function drawLineChart(host, legendHost, pts, series, opts) {
+  if (!host || !Array.isArray(pts) || pts.length < 2) return;
+  const old = host.querySelector("svg"); if (old) old.remove();
+  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
+  const H = W < 430 ? 200 : W < 640 ? 225 : 250;
+  const padL = opts.padL || 46, padR = W < 430 ? 16 : 24, padT = 12, padB = 34;
+  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
+  const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts, spanT = (t1 - t0) || 1;
+  const n1 = v => Math.round(v * 10) / 10;
+  const X = ts => padL + (ts - t0) / spanT * pw;
+
+  // The axis top: given, or the largest value any series reaches, rounded up.
+  let top = numOr(opts.max, null);
+  if (top === null) {
+    let hi = 0;
+    for (const p of pts) for (const s of series) {
+      const v = s.at(p);
+      if (v !== null && v > hi) hi = v;
+    }
+    top = chNiceMax(hi);
+  }
+  const Y = v => padT + (1 - clamp(v / top, 0, 1)) * ph;
+  const ticks = opts.ticks || [0, 0.25, 0.5, 0.75, 1].map(f => top * f);
+  const fmtVal = opts.fmtVal || (v => fmt(Math.round(v)));
+
+  let grid = "";
+  for (const v of ticks) {
+    grid += '<line class="ch-grid" x1="' + padL + '" y1="' + n1(Y(v)) + '" x2="' + n1(padL + pw) +
+      '" y2="' + n1(Y(v)) + '"/><text class="ch-axis" x="' + (padL - 7) + '" y="' + n1(Y(v) + 3.5) +
+      '" text-anchor="end">' + esc(fmtVal(v)) + "</text>";
+  }
+  const spansYear = new Date(t0 * 1000).getUTCFullYear() !== new Date(t1 * 1000).getUTCFullYear();
+  const tickLabel = d => spansYear ? dayLabelFull(d) : dayLabel(d);
+  const nTicks = W < 420 ? 3 : W < 640 ? 4 : 6; const seen = new Set(); let xax = "";
+  for (let k = 0; k < nTicks; k++) {
+    const i = Math.round(k * (pts.length - 1) / (nTicks - 1));
+    if (seen.has(i)) continue; seen.add(i);
+    const p = pts[i], d = new Date(p.ts * 1000);
+    const anchor = i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle";
+    xax += '<text class="ch-axis" x="' + n1(X(p.ts)) + '" y="' + (padT + ph + 15) +
+      '" text-anchor="' + anchor + '">' + esc(tickLabel(d)) + "</text>";
+  }
+  let marks = "";
+  for (const m of opts.marks || []) {
+    if (!(m.ts > t0 && m.ts <= t1)) continue;
+    marks += '<line class="ch-mark" x1="' + n1(X(m.ts)) + '" y1="' + padT + '" x2="' +
+      n1(X(m.ts)) + '" y2="' + n1(padT + ph) + '"/>';
+  }
+  let lines = "";
+  const legend = [];
+  for (const s of series) {
+    let dpath = "", pen = false, lastPt = null;
+    for (const p of pts) {
+      const v = s.at(p);
+      if (v === null) { pen = false; continue; }
+      dpath += (pen ? " L" : "M") + n1(X(p.ts)) + " " + n1(Y(v));
+      pen = true;
+      lastPt = { ts: p.ts, v };
+    }
+    if (dpath) {
+      lines += '<path class="pc-line" d="' + dpath + '" style="stroke:' + s.color + '"/>' +
+        '<circle class="pc-dot" cx="' + n1(X(lastPt.ts)) + '" cy="' + n1(Y(lastPt.v)) +
+        '" r="3.5" style="fill:' + s.color + '"/>';
+    }
+    legend.push({ label: s.label, color: s.color, v: lastPt ? lastPt.v : null });
+  }
+  host.insertAdjacentHTML("afterbegin",
+    '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" role="img" ' +
+    'aria-label="' + esc(opts.aria || "") + '">' + grid + xax + marks + lines + "</svg>");
+
+  if (legendHost) {
+    legendHost.replaceChildren(...legend.map(it => el("span", { class: "pc-leg" },
+      el("span", { class: "pc-sw ln", style: "background:" + it.color }),
+      el("span", null, it.label + " "),
+      el("span", { class: "pv" }, it.v === null ? DASH : fmtVal(it.v)))));
+  }
+}
+
+// Where a per-point basis string changes from `from` to `to`: the sample whose figures are
+// the first on the wider population. Returned as a marker list so a series with no such
+// point produces no annotation at all.
+function basisSwitch(pts, field, from, to) {
+  let prev = null;
+  for (const p of pts) {
+    const b = typeof p[field] === "string" ? p[field] : null;
+    if (b === null) continue;
+    if (prev === from && b === to) return [{ ts: p.ts }];
+    prev = b;
+  }
+  return [];
+}
+
+function drawHistoryCharts() {
+  if (!HISTORY || HISTORY.length < 2) return;
+  const pts = HISTORY;
+  const last = pts[pts.length - 1];
+
+  // ---- 1. nodes over time ----
+  const sec1 = $("nodesChartSection");
+  if (sec1) {
+    sec1.hidden = false;
+    const marks = basisSwitch(pts, "nodes_basis", "reachable", "recent");
+    // The legend reports the newest point, so its label has to name the basis that point
+    // was measured on: calling a rated-good count "nodes answering" would be a plain
+    // mislabel on a sample published before the wider field existed.
+    drawLineChart($("ncHost"), $("ncLegend"), pts,
+      [{ label: last.nodes_basis === "reachable"
+                  ? "BLAKE2b nodes rated good" : "BLAKE2b nodes answering",
+         color: "var(--beacon)",
+         at: p => p.nodes === null ? null : p.nodes }],
+      { aria: "Line chart: the number of BLAKE2b nodes that answered the crawler at each " +
+              "hourly sample, " + utcLabel(pts[0].ts) + " to " + utcLabel(last.ts) + ".",
+        marks });
+    $("ncCap").textContent = fmt(pts.length) + " hourly samples, " + utcLabel(pts[0].ts) +
+      " to " + utcLabel(last.ts) + ". Latest: " +
+      (last.nodes === null ? DASH : fmt(last.nodes)) + " nodes" +
+      (last.nodes_basis === "reachable"
+        ? ", counted over the seeder's rated-good set because this sample publishes nothing " +
+          "wider."
+        : ".") +
+      (marks.length
+        ? " The dashed line is " + utcLabel(marks[0].ts) + ", where the series starts counting " +
+          "every node answering rather than only the seeder's rated-good set: pruned nodes " +
+          "enter it there, so the line steps up at that sample. That is a change of " +
+          "measurement, not of growth."
+        : "") +
+      " A lower bound measured by one crawler.";
+  }
+
+  // ---- 2. network mix over time ----
+  // Shares, not counts, because the question is composition; the count is the chart above.
+  const mixPts = pts.filter(p => p.net !== null);
+  const wrap = $("netMixWrap");
+  if (wrap) {
+    if (mixPts.length < 2) {
+      wrap.hidden = true;
+    } else {
+      wrap.hidden = false;
+      const shareOf = k => p => {
+        const t = p.netTotal;
+        return t > 0 ? clamp(numOr(p.net[k], 0) / t * 100, 0, 100) : null;
+      };
+      const NET = [["Tor", "tor", "var(--beacon)"], ["I2P", "i2p", "var(--signal)"],
+                   ["IPv4", "ipv4", "var(--ok)"], ["IPv6", "ipv6", "var(--crit)"]];
+      const marks = basisSwitch(mixPts, "net_basis", "good", "recent");
+      drawLineChart($("nmHost"), $("nmLegend"), mixPts,
+        NET.map(([label, k, color]) => ({ label, color, at: shareOf(k) })),
+        { max: 100, fmtVal: v => Math.round(v) + "%",
+          aria: "Multi-line chart: the share of BLAKE2b nodes reached on Tor, I2P, IPv4 and " +
+                "IPv6 over time, the four summing to 100.",
+          marks });
+      const mLast = mixPts[mixPts.length - 1];
+      $("nmCap").textContent = fmt(mixPts.length) + " samples, " + utcLabel(mixPts[0].ts) +
+        " to " + utcLabel(mLast.ts) + ". Each node counted once per address, as a share of " +
+        "the " + fmt(mLast.netTotal) + " " +
+        (mLast.net_basis === "recent" ? "nodes answering at the latest sample"
+                                      : "nodes the seeder rated good at the latest sample") +
+        ". The four shares sum to 100%." +
+        (marks.length
+          ? " The dashed line is " + utcLabel(marks[0].ts) + ", where the split starts " +
+            "covering every node answering rather than only the rated-good set: a share can " +
+            "step there, and that is a change of measurement, not of the network."
+          : "");
+    }
+  }
+
+  // ---- 3. archival vs pruned over time ----
+  // Two lines rather than a stack: the total is the nodes chart above, and two lines let the
+  // reader see each population's own trend instead of reading one off the thickness of a band.
+  const stPts = pts.filter(p => p.storage !== null);
+  const sec3 = $("storageChartSection");
+  if (sec3) {
+    if (stPts.length < 2) {
+      sec3.hidden = true;
+    } else {
+      sec3.hidden = false;
+      drawLineChart($("scHost"), $("scLegend"), stPts, [
+        { label: "Archival", color: "var(--signal)", at: p => numOr(p.storage.archival, 0) },
+        { label: "Pruned", color: "var(--beacon)", at: p => numOr(p.storage.pruned, 0) }
+      ], { aria: "Two-line chart: archival and pruned BLAKE2b nodes answering the crawler, " +
+                 "over time." });
+      const sLast = stPts[stPts.length - 1];
+      const other = numOr(sLast.storage.other, 0);
+      $("scCap").textContent = fmt(stPts.length) + " samples, " + utcLabel(stPts[0].ts) +
+        " to " + utcLabel(sLast.ts) + ". Latest: " + fmt(numOr(sLast.storage.archival, 0)) +
+        " archival, " + fmt(numOr(sLast.storage.pruned, 0)) + " pruned" +
+        (other > 0 ? ", " + fmt(other) + " advertising neither (not drawn)" : "") +
+        ". Always counted over the nodes answering — the seeder never rates a pruned node " +
+        "good, so there has never been a narrower basis for this split and there is no step " +
+        "in these two lines.";
+    }
+  }
+}
+
+// ---- Upgrade speed: how long each release took to reach a quarter, half, three quarters ----
+// Reads releases.json, which carries days_to_25 / _50 / _75 and the basis they were measured
+// over. Nothing is recomputed here; the page only decides which rows to show and how to word
+// the pace.
+// A plain official release user agent and nothing else: the leading segment, anchored at
+// both ends, so no wrapper and no release candidate matches.
+const UPG_PLAIN = /^\/Satoshi:\d+\.\d+(?:\.\d+)?\/Knots:\d{8}\/$/;
+
+function renderUpgrade() {
+  const sec = $("upgradeSection");
+  if (!sec) return;
+  if (!Array.isArray(RELEASE_ROWS)) { sec.hidden = true; return; }
+  // Plain final releases only, and nothing else.
+  //
+  // UPG_PLAIN is anchored at BOTH ends, so a wrapper build is excluded: a Plumb or PATUM
+  // user agent verifies as the release it wraps, and without the closing anchor the table
+  // filled with /Satoshi:29.5.1/Knots:20260508/Plumb:18/ and five more variants of one
+  // release, every one of them a row of em-dashes reading "never reached a quarter".
+  // Wrapper adoption is a different question and the software table already answers it.
+  //
+  // The closing anchor also excludes release candidates (a date followed by rcN cannot end
+  // the segment); the explicit rc test stays as belt and braces. And an unverified build is
+  // not a release at all, so it has no upgrade curve to report.
+  const rows = RELEASE_ROWS.filter(r => obj(r) && typeof r.ua === "string" &&
+    r.knots_release !== false && UPG_PLAIN.test(r.ua) && isVerifiedKnots(r.ua) &&
+    !/rc\d/i.test(r.ua) &&
+    (numOr(r.days_to_25, null) !== null || numOr(r.nodes_now, 0) > 0));
+  // A releases.json published before days_to_* existed would give a table of nothing but
+  // em-dashes. Hide the whole section instead: an empty panel reads as a broken one.
+  if (!rows.length || !rows.some(r => numOr(r.days_to_25, null) !== null ||
+                                      numOr(r.days_to_50, null) !== null ||
+                                      numOr(r.days_to_75, null) !== null)) {
+    sec.hidden = true; return;
+  }
+  sec.hidden = false;
+  // Newest release first. Sorted by first sighting, which is the only ordering the file can
+  // support honestly: the version string alone does not order 29.5 against 29.4.3 without
+  // re-parsing it, and first_ts is what the days are measured from.
+  rows.sort((a, b) => numOr(b.first_ts, 0) - numOr(a.first_ts, 0));
+  const dayCell = v => { const n = numOr(v, null);
+    return n === null ? DASH : (n < 1 ? "<1 day" : fmt(n) + (n === 1 ? " day" : " days")); };
+  const dayOf = ts => { const t = numOr(ts, null);
+    return t === null || t <= 0 ? DASH : dayLabel(new Date(t * 1000)); };
+  // The pace sentence is derived, never asserted: it names the slowest threshold reached.
+  //
+  // A release that already held three quarters at its own first measurable sample was not
+  // adopted during the census, it was what the census found running. Saying it "reached
+  // three quarters" would credit this crawler with watching an upgrade it never saw.
+  const pace = r => {
+    const d75 = numOr(r.days_to_75, null), d50 = numOr(r.days_to_50, null),
+          d25 = numOr(r.days_to_25, null);
+    if (d25 === 0 && d75 === 0) return "already the incumbent when the census began";
+    if (d75 !== null) return "reached three quarters of the network";
+    if (d50 !== null) return "reached half, never three quarters";
+    if (d25 !== null) return "reached a quarter, never half";
+    return "never reached a quarter";
+  };
+  $("upgRows").replaceChildren(...rows.map(r => el("tr", null,
+    el("td", { class: "ua" }, r.ua),
+    el("td", { class: "n" }, dayOf(r.first_ts)),
+    el("td", { class: "n" }, dayCell(r.days_to_25)),
+    el("td", { class: "n" }, dayCell(r.days_to_50)),
+    el("td", { class: "n" }, dayCell(r.days_to_75)),
+    el("td", { class: "n" }, numOr(r.nodes_now_pct, null) === null
+      ? DASH
+      : pctStr(clamp(numOr(r.nodes_now_pct, 0), 0, 100))),
+    el("td", { class: "pace" }, pace(r)))));
+  const bases = new Set(rows.map(r => typeof r.days_to_basis === "string" ? r.days_to_basis : null)
+    .filter(Boolean));
+  const mixed = bases.has("mixed") || bases.size > 1;
+  $("upgNote").textContent = "Days from the first time this crawler saw a release to the " +
+    "first hourly sample at which it held that share. An em-dash means it never did, which " +
+    "is the usual answer for 75%. " +
+    (bases.size === 0
+      ? "This file publishes no basis for the figures."
+      : mixed
+        ? "Shares were measured over the seeder's rated-good set for the earlier part of the " +
+          "series and over every node answering after the seed began publishing the " +
+          "archival/pruned split, so a release whose curve spans that change is measured " +
+          "against both."
+        : bases.has("storage")
+          ? "Shares are over the nodes answering, archival and pruned together — the same " +
+            "population as every panel above."
+          : "Shares are over the seeder's rated-good set, which excludes pruned nodes: this " +
+            "series predates the wider split.") +
+    " Samples where the crawler knew fewer than 50 nodes are not eligible, so an early " +
+    "release cannot be credited with holding 75% of a six-node network.";
+}
+
 let redrawPending = false;
 window.addEventListener("resize", () => {
   if (redrawPending) return;
-  if (!POLICY_SERIES && !SPAM_SERIES) return;
+  if (!POLICY_SERIES && !SPAM_SERIES && !HISTORY) return;
   redrawPending = true;
   requestAnimationFrame(() => {
     redrawPending = false;
     if (POLICY_SERIES) drawPolicyChart();
     if (SPAM_SERIES) drawSpamChart();
+    if (HISTORY) drawHistoryCharts();
   });
 });
 
@@ -1829,9 +2378,68 @@ fetch("stable-nodes.json?t=" + Date.now())
   .then(renderStable)
   .catch(() => { document.getElementById("stableSection").style.display = "none"; });
 
-// history.json is deliberately NOT fetched any more. The single-series adoption chart it
-// fed duplicated the per-policy chart below, which is drawn from policy-history.json; the
-// file is still published for other consumers.
+// history.json: the nodes-over-time, network-mix and archival/pruned charts. Independent of
+// every other fetch; on any failure the three sections stay hidden and nothing else is
+// affected. (It used to feed a single-series adoption chart that duplicated the per-policy
+// chart, and was dropped for that reason; the series it carries now are not duplicated
+// anywhere.)
+//
+// Every point is validated here rather than trusted: a point with no usable ts is dropped, a
+// point with no usable count draws a gap rather than a zero, and `net` / `storage` are
+// nulled unless they are objects whose four or three known keys are present. None of these
+// values can reach the DOM except through numOr and fmt.
+function renderHistory(raw) {
+  if (!Array.isArray(raw)) { HISTORY = null; return; }
+  const pts = [];
+  for (const r of raw) {
+    if (!obj(r)) continue;
+    const ts = numOr(r.ts, null);
+    if (ts === null || ts <= 0) continue;
+    // `nodes` is the series the seed publishes for this chart. A point written before it
+    // existed falls back to the rated-good count, which is what `nodes` itself falls back
+    // to, so an old history.json still draws rather than showing an empty panel.
+    let nodes = numOr(r.nodes, null);
+    let nodesBasis = typeof r.nodes_basis === "string" ? r.nodes_basis : null;
+    if (nodes === null) {
+      const rec = numOr(r.b2b_polled_recently, null), good = numOr(r.b2b_reachable, null);
+      if (rec !== null && rec > 0) { nodes = rec; nodesBasis = nodesBasis || "recent"; }
+      else if (good !== null && good > 0) { nodes = good; nodesBasis = nodesBasis || "reachable"; }
+    }
+    if (nodes !== null && !(nodes > 0)) nodes = null;   // a gap, never a published zero
+
+    const rawNet = obj(r.net);
+    let net = null, netTotal = 0;
+    if (rawNet) {
+      const t = {};
+      for (const k of ["tor", "i2p", "ipv4", "ipv6"]) t[k] = Math.max(0, numOr(rawNet[k], 0));
+      netTotal = t.tor + t.i2p + t.ipv4 + t.ipv6;
+      if (netTotal > 0) net = t;
+    }
+    const rawSt = obj(r.storage);
+    let storage = null;
+    if (rawSt) {
+      const t = {};
+      for (const k of ["archival", "pruned", "other"]) t[k] = Math.max(0, numOr(rawSt[k], 0));
+      if (t.archival + t.pruned + t.other > 0) storage = t;
+    }
+    pts.push({ ts, nodes, nodes_basis: nodesBasis, net, netTotal,
+               net_basis: typeof r.net_basis === "string" ? r.net_basis : null, storage });
+  }
+  pts.sort((a, b) => a.ts - b.ts);
+  HISTORY = pts.length >= 2 ? pts : null;
+  if (HISTORY) drawHistoryCharts();
+}
+
+fetch("history.json?t=" + Date.now())
+  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+  .then(renderHistory)
+  .catch(() => {
+    HISTORY = null;
+    for (const id of ["nodesChartSection", "storageChartSection"]) {
+      const e = $(id); if (e) e.hidden = true;
+    }
+    const w = $("netMixWrap"); if (w) w.hidden = true;
+  });
 
 // Donate: copy the address to the clipboard. Independent of every fetch above, so it works
 // even if the census file never loads. The address is read from the button's own data
@@ -1858,9 +2466,10 @@ fetch("releases.json?t=" + Date.now())
   .then(r => {
     RELEASE_ROWS = Array.isArray(r) ? r : null;
     if (DATA) renderSoftware();             // data.json may have landed before this
+    renderUpgrade();                        // the upgrade table is read from this file alone
     if (POLICY_SERIES) drawPolicyChart();   // the chart may have drawn before this arrived
   })
-  .catch(() => { RELEASE_ROWS = null; });
+  .catch(() => { RELEASE_ROWS = null; const s = $("upgradeSection"); if (s) s.hidden = true; });
 
 // knots-releases.json: the real Knots release tags the publisher classified against, so this
 // page reaches the same verdict about a user agent instead of trusting its shape. Independent
