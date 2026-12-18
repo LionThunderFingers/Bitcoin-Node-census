@@ -11,7 +11,13 @@ clone of this repo, so a push here cannot change what runs on the host.
   The storage split covers nodes that completed a handshake in the last 83 minutes, so it sums to
   `b2b_polled_recently`, and `versions_storage` summed over all user agents equals it bucket by
   bucket. It deliberately does not use the seeder's "good" flag, which excludes pruned nodes.
-  `seed-census --self-test` checks those invariants against a fixture dump.
+  It also emits `b2b_answered_1d` / `_7d` / `_30d`: fork addresses whose last successful
+  handshake is under 1 / 7 / 30 days old, cumulative, so
+  `b2b_polled_recently <= _1d <= _7d <= _30d <= b2b`. Those exist because the page published
+  `b2b_polled_recently / b2b` as a polling rate and it is not one: `b2b` is every fork
+  ADDRESS the seeder has ever completed a handshake with, and the seeder re-checks all of
+  them every 15 minutes, so the remainder are addresses that no longer answer, not addresses
+  left unpolled. `seed-census --self-test` checks those invariants against a fixture dump.
 - `cesspool-fetch` (separate, unprivileged) downloads cesspool.lol's per-block grade files
   (`/api/v1/tip.json`, `/api/v1/blocks/<n>.json`) into `/var/lib/census-cesspool/`. It runs as
   system user `census-fetch`, which cannot read the deploy key, `/etc/default/seed-publish` or the
@@ -20,10 +26,41 @@ clone of this repo, so a push here cannot change what runs on the host.
   `grader_version` changes and every 24 h, at 2.5 s spacing, all downloads finish before any file is written. On any failure it
   exits 1 and leaves the cache untouched, and `seed-publish` just keeps the previous output.
   `cesspool-fetch --self-test` runs its checks (no network).
+- `knots-tags-fetch` (separate, unprivileged) downloads the RELEASE TAG NAMES of
+  github.com/bitcoinknots/bitcoin into `/var/lib/census-knots-tags/tags.json`
+  (`$KNOTS_TAGS_CACHE`). It runs as system user `census-tags`, which cannot read the deploy
+  key, `/etc/default/seed-publish`, the site clone or the cesspool cache. Only names matching
+  `^v<1-3>.<1-3>[.<1-3>].knots<8 digits>[rc<1-2>]$` are kept; no other text from the API
+  reaches the cache. Unauthenticated, 3 requests an hour, paginated by `Link: rel=next`
+  (GitHub answers with the numeric-id path form, which the URL guard allows). On any failure
+  it exits 1 and leaves the cache untouched, including the case where the fetched list is
+  MISSING a tag the cache already holds -- the list must never shrink, because un-verifying
+  a release that was real yesterday does the same damage as inventing one.
+  `knots-tags-fetch --self-test` runs its checks (no network).
+  `knots-tags.default.json` is the committed fallback with the same shape. `policy_model`
+  UNIONS the cache with it, so a host whose fetcher has never run still recognises every
+  release that existed at deploy time.
+
+  Why it exists: an official-SHAPED user agent is not proof of an official build. One node
+  advertising `/Satoshi:29.5.2/Knots:20260508/`, a version Knots has never released, was
+  classified ENFORCING, given a row in `releases.json`, and given a release marker, a version
+  band and a spam era in `spam-share.json` -- and every hourly publish recreated all of it
+  after the rows were deleted by hand. `policy_model.classify_enforcing` now requires the
+  version and knots date to match a real tag; `gen_releases.py` emits no row for an
+  official-shaped user agent that matches none (per row, never out of a denominator, so no
+  other release's share moves) and flags the rest with `knots_release`; `gen_spam_share.py`
+  verifies release markers and sends unverified official-shaped builds to "other";
+  `gen_policy_history.py` buckets them as "pre". A renamed fork (`/OracleKnots:...`,
+  `/GrayersDad:...`) is NOT official-shaped and is unaffected -- it never claimed to be a
+  release. seed-census is deliberately NOT filtered: `census.jsonl` keeps every raw user
+  agent, so the whole history is rescored, not rewritten, on the next publish.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
 - `seed-publish` turns the newest census line and the whole series into `data.json`, `history.json`,
-  `policy-history.json`, `releases.json`, `spam-share.json`, `seeds.txt` and `stable-nodes.json`, and
-  pushes them with a repo-scoped deploy key. `spam-share.json` comes from `gen_spam_share.py`, which
+  `policy-history.json`, `releases.json`, `spam-share.json`, `knots-releases.json`, `seeds.txt` and
+  `stable-nodes.json`, and pushes them with a repo-scoped deploy key. `knots-releases.json` is the
+  effective release-tag list this publish classified against (cache UNION committed fallback),
+  published so `census.js` reaches the same verdict about a user agent instead of trusting its
+  shape; it is optional, and the page falls back to its old behaviour when it is absent. `spam-share.json` comes from `gen_spam_share.py`, which
   reads the cesspool cache (`CESSPOOL_CACHE`, default `/var/lib/census-cesspool`, read-only),
   `census.jsonl` and the `releases.json` generated just before it. It never fails the publish: a generator failure keeps the previous file; a
   missing or unreadable cache (no readable `state.json`) keeps the previous file, or on the very
@@ -50,6 +87,9 @@ install -m 0755 tools/seed-stable.py      /usr/local/bin/seed-stable
 install -m 0755 tools/seed-publish        /usr/local/bin/seed-publish
 install -d -m 0755 /usr/local/lib/census-tools
 install -m 0755 tools/policy_model.py tools/gen_releases.py tools/gen_policy_history.py tools/gen_spam_share.py /usr/local/lib/census-tools/
+# NOT optional: policy_model refuses to classify anything without a tag list, so a deploy
+# that forgets this file fails closed (the publish aborts) rather than trusting user agents.
+install -m 0644 tools/knots-tags.default.json /usr/local/lib/census-tools/
 install -m 0600 tools/seed-publish.default.example /etc/default/seed-publish   # then edit
 cp -r tools/systemd/* /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now seed-census.timer seed-publish.timer
@@ -66,3 +106,18 @@ systemctl enable --now cesspool-fetch.timer
 ```
 
 Run the fetcher once and check its output before installing the new `seed-publish`; otherwise the first publish commits `days: []` to the public file.
+
+The Knots tag fetcher is installed the same way, under its own user:
+
+```
+useradd --system --no-create-home --shell /usr/sbin/nologin census-tags
+install -m 0755 tools/knots-tags-fetch.py /usr/local/bin/knots-tags-fetch
+cp tools/systemd/knots-tags-fetch.{service,timer} /etc/systemd/system/
+systemctl daemon-reload && systemctl start knots-tags-fetch   # once, then check `journalctl -u knots-tags-fetch` and /var/lib/census-knots-tags/tags.json
+systemctl enable --now knots-tags-fetch.timer
+```
+
+It is not required for the publish to work -- the committed
+`/usr/local/lib/census-tools/knots-tags.default.json` is enough until Knots cuts a new
+release -- but without it a release published after this deploy would be classified as an
+unrecognised version until the fallback file is updated by hand.
