@@ -80,9 +80,36 @@ BEGIN {
     for (ci = 1; ci < 32; ci++) ctrl = ctrl sprintf("%c", ci)
     ctrl = ctrl sprintf("%c", 127) "]"
 }
+# The 30-day uptime column, $8, as a number. The seeder writes it as "93.35%", so the
+# trailing sign is dropped from a COPY of the field rather than from $8 itself: sub() on a
+# field rebuilds $0 and renumbers nothing here, but mutating a column other code reads is
+# how a later edit quietly breaks a different counter. An empty or non-numeric cell reads
+# as 0, which lands in the lowest band -- the honest place for "no uptime record".
+function pct30(s,   v) {
+    v = s
+    sub(/%$/, "", v)
+    return v + 0
+}
 NR > 1 {
     total++
     if ($2 == 1) reachable++
+    # Answer recency over EVERY row, both chains, not just fork nodes. The headline used to
+    # print "total" as "nodes crawled overall", which counts every address the crawler has
+    # ever been handed: about 137k of the 200k have never answered once, so the figure
+    # overstates the network it is presented as measuring. These two give the page an
+    # honest denominator for "BLAKE2b share of the nodes answering now" and a 30-day view
+    # of the whole crawl. Same clamp as the fork-node ages below: a lastSuccess ahead of
+    # this host recorded ahead of its own clock means "right now", never a negative age.
+    #
+    # Deliberately OUTSIDE the isb2b() branch, and deliberately not restricted to $2 == 1:
+    # "answered" is a fact about the handshake, not about the quality gate the seeder applies, and a
+    # SHA256d node is never rated good by this seeder at all.
+    if ($3 + 0 > 0) {
+        allage = ts - ($3 + 0)
+        if (allage < 0) allage = 0
+        if (allage < 2592000) ansall30++
+        if (allage < 4980) ansallrec++
+    }
     if (isb2b($10)) {
         b2b++
         # User agent of this row. Read here, ABOVE both populations, because the
@@ -170,6 +197,38 @@ NR > 1 {
                 else if (hexdig($10, 3) ~ /^[4567cdefCDEF]$/) { pruned++; vs_pruned[ua]++ }
                 else { storother++; vs_other[ua]++ }
                 vs_seen[ua] = 1
+                # --- the same three views the page used to take over the rated-good set, ---
+                # --- taken over THIS population instead (additive; the old ones stay) -----
+                #
+                # Why: the page counted the headline, the activation split and the software
+                # table over this population and the network split, the height table and the
+                # policy chart over the seeder good set, then repeated a caveat five times
+                # explaining the difference. One population everywhere needs these three.
+                #
+                # Every counter below is incremented in the SAME branch as recent++, over the
+                # identical rows, so INVARIANT: networks_recent, heights_recent and
+                # uptime30d_recent each sum to b2b_polled_recently, and
+                # heights_by_version_recent sums to heights_recent bucket by bucket.
+                netr[nettype($1)]++
+                # Height of a recently-polled node. Bucketed in END against the SAME maxh the
+                # existing h_* buckets use (see the robust-tip block there), so the two views
+                # are directly comparable and a node ahead of the capped tip lands in "tip"
+                # with distance clamped to 0 in both.
+                #
+                # Pruned nodes do report a real tip height in the blocks column of the dump (the
+                # live dump has them at the same height as the archival nodes, not at 0 or at
+                # 288), so including them here measures agreement, not pruning depth.
+                hr[n_hr++] = $9 + 0
+                hrua[n_hr - 1] = ua
+                # 30-day uptime band. LionSeed counts the time before a node was first known
+                # as downtime (lionseed commit 0e5d17d), so a node the crawler met yesterday
+                # reads near 0% however reliable it is. The page says so in the caption; it is
+                # not corrected for here, because the published column is what it is.
+                up30 = pct30($8)
+                if (up30 >= 99) upa++
+                else if (up30 >= 90) upb++
+                else if (up30 >= 50) upc++
+                else upd++
             }
         }
         if ($2 == 1) {
@@ -243,6 +302,28 @@ END {
         else if (d <= 144) { day++; hv_day[u]++ }
         else { behind++; hv_behind[u]++ }
     }
+    # The same bucketing over the recently-polled population, against the SAME maxh.
+    #
+    # maxh deliberately STAYS over the rated-good set. Three reasons, and the last is the one
+    # that matters: (1) max_height is an existing published field and seed-publish selects the
+    # in-force policy epoch from it, so widening its population would change the meaning of a
+    # field other readers already depend on; (2) the robust-tip cap is a median over a set the
+    # seeder has vetted, and the nodes this would add are exactly the ones it has not;
+    # (3) it makes no measurable difference -- pruned nodes in the live dump report the same
+    # tip height as the archival ones, so the two sets give the same maxh.
+    #
+    # Same clamp, so a node above the capped tip is counted in "tip" and the buckets still sum
+    # to b2b_polled_recently exactly.
+    for (i = 0; i < n_hr; i++) {
+        dr = maxh - hr[i]
+        if (dr < 0) dr = 0
+        ur = hrua[i]
+        if (dr == 0) { rtip++; hr_tip[ur]++ }
+        else if (dr <= 6) { rnear++; hr_near[ur]++ }
+        else if (dr <= 144) { rday++; hr_day[ur]++ }
+        else { rbehind++; hr_behind[ur]++ }
+        hr_seen[ur] = 1
+    }
     # Ascending insertion sort over pa[0 .. n_pa-1]; mawk has no asort().
     for (i = 1; i < n_pa; i++) {
         key = pa[i]
@@ -306,7 +387,30 @@ END {
     # b2b_answered_*: fork addresses whose last successful handshake is less than 1 / 7 / 30
     # days old. Cumulative, so _1d already contains the b2b_polled_recently set. Emitted last,
     # additive; see the counters above for why they exist.
-    printf "},\"b2b_answered_1d\":%d,\"b2b_answered_7d\":%d,\"b2b_answered_30d\":%d}\n", ans1d+0, ans7d+0, ans30d+0
+    printf "},\"b2b_answered_1d\":%d,\"b2b_answered_7d\":%d,\"b2b_answered_30d\":%d", ans1d+0, ans7d+0, ans30d+0
+    # answered_*_all: rows of ANY chain, so the page can say what share of the nodes answering
+    # the crawler right now are BLAKE2b nodes instead of dividing by `total`, which counts
+    # every address ever handed to the crawler including the ~137k that have never answered.
+    printf ",\"answered_recent_all\":%d,\"answered_30d_all\":%d", ansallrec+0, ansall30+0
+    # networks_recent / heights_recent / uptime30d_recent: the three views above, over the
+    # recently-polled population. Each sums to b2b_polled_recently. Emitted after every
+    # existing field; `networks`, `h_*` and `heights_by_version` are untouched.
+    printf ",\"networks_recent\":{\"ipv4\":%d,\"ipv6\":%d,\"tor\":%d,\"i2p\":%d}", netr["ipv4"]+0, netr["ipv6"]+0, netr["tor"]+0, netr["i2p"]+0
+    printf ",\"heights_recent\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", rtip+0, rnear+0, rday+0, rbehind+0
+    # Bands of the dump %(30d) column: 99% and up, 90 to 99, 50 to 90, under 50. Exclusive and
+    # exhaustive, so they sum to b2b_polled_recently.
+    printf ",\"uptime30d_recent\":{\"p99\":%d,\"p90\":%d,\"p50\":%d,\"low\":%d}", upa+0, upb+0, upc+0, upd+0
+    # heights_by_version_recent: the height buckets PER USER AGENT over that same population,
+    # the recently-polled twin of heights_by_version. Iterating hr_seen[] gives one entry per
+    # user agent with explicit zeros, so the bucket-by-bucket sum invariant stays exact.
+    printf ",\"heights_by_version_recent\":{"
+    hrv_first = 1
+    for (vr in hr_seen) {
+        if (!hrv_first) printf ","
+        printf "\"%s\":{\"tip\":%d,\"near\":%d,\"day\":%d,\"behind\":%d}", vr, hr_tip[vr]+0, hr_near[vr]+0, hr_day[vr]+0, hr_behind[vr]+0
+        hrv_first = 0
+    }
+    printf "}}\n"
 }'
 
 # One census line on stdout. ts/dumpts are arguments rather than read in here so the
@@ -382,6 +486,40 @@ check("b2b_answered_30d", d["b2b_answered_30d"], 7)
 check("answer bands are monotone",
       d["b2b_polled_recently"] <= d["b2b_answered_1d"] <= d["b2b_answered_7d"]
       <= d["b2b_answered_30d"] <= d["b2b"], True)
+# All-chain answer counts. Row 9 is a SHA256d node (no BLAKE2b bit) and is never rated good
+# by this seeder, but it did answer, so it counts here and in neither b2b band: that is the
+# whole point of these two, and the headline share divides by answered_recent_all.
+check("answered_recent_all (6 fork + 1 other)", d["answered_recent_all"], 7)
+check("answered_30d_all (+ the 10000s row)", d["answered_30d_all"], 8)
+check("all-chain counts are monotone",
+      d["answered_recent_all"] <= d["answered_30d_all"] <= d["total"], True)
+check("every fork answerer is an answerer",
+      d["b2b_polled_recently"] <= d["answered_recent_all"]
+      and d["b2b_answered_30d"] <= d["answered_30d_all"], True)
+
+# --- the three recently-polled views, each summing to b2b_polled_recently ---------------
+nr, hrr, up = d["networks_recent"], d["heights_recent"], d["uptime30d_recent"]
+check("sum(networks_recent) == polled_recently", sum(nr.values()), d["b2b_polled_recently"])
+check("sum(heights_recent) == polled_recently", sum(hrr.values()), d["b2b_polled_recently"])
+check("sum(uptime30d_recent) == polled_recently", sum(up.values()), d["b2b_polled_recently"])
+# Every fixture row is IPv4, so the split is trivially one bucket -- the point here is the
+# sum, not the classification (the network fixture below exercises tor/i2p/ipv6).
+check("networks_recent is all IPv4", nr, {"ipv4": 6, "ipv6": 0, "tor": 0, "i2p": 0})
+# maxh is 100 (the rated-good tip). Heights of the six recently-polled rows are
+# 100,100,99,99,99,94, so distances are 0,0,1,1,1,6: two at the tip, four within 6.
+check("heights_recent", hrr, {"tip": 2, "near": 4, "day": 0, "behind": 0})
+check("uptime30d_recent (all 100%)", up, {"p99": 6, "p90": 0, "p50": 0, "low": 0})
+# The per-UA twin, bucket by bucket. A pruned-only user agent (B) appears here, exactly as
+# it does in versions_storage and exactly as it does NOT in heights_by_version.
+hbvr = d["heights_by_version_recent"]
+for bucket in ("tip", "near", "day", "behind"):
+    check("sum(heights_by_version_recent.%s)" % bucket,
+          sum(b[bucket] for b in hbvr.values()), hrr[bucket])
+check("hbv_recent keys match versions_storage", sorted(hbvr), sorted(vs))
+check("hbv_recent[A]", hbvr[A], {"tip": 2, "near": 1, "day": 0, "behind": 0})
+check("hbv_recent[B] (pruned-only UA)", hbvr[B], {"tip": 0, "near": 2, "day": 0, "behind": 0})
+check("hbv_recent[C]", hbvr[C], {"tip": 0, "near": 1, "day": 0, "behind": 0})
+check("heights_by_version has no pruned-only UA", B in d["heights_by_version"], False)
 
 # THE invariant: versions_storage summed over every user agent is storage_*, and its
 # grand total is b2b_polled_recently.
@@ -628,6 +766,83 @@ check("bands are monotone",
       <= d["b2b_answered_30d"] <= d["b2b"], True)
 # the page computes "+N more answered in the last 24 h" as this difference
 check("the page's +N is 1", d["b2b_answered_1d"] - d["b2b_polled_recently"], 1)
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+
+    # ---- the recently-polled network split, height split and uptime bands ----
+    # One row per case that can be got wrong on its own: all four address forms, both sides of
+    # each uptime boundary (99, 90, 50), and a height in each of the deeper buckets. Row 9 is
+    # rated GOOD but answered 10000s ago, so it is in `networks` and `h_*` (the good-set views)
+    # and in neither `networks_recent` nor `heights_recent` -- which is the difference between
+    # the two populations, stated as a test rather than as a comment.
+    echo "--- recently-polled networks, heights and uptime ---"
+    cat > "$tmp/dump_recent" <<'FIXTURE'
+# address  good  lastSuccess  %(2h)  %(8h)  %(1d)  %(7d)  %(30d)  blocks  svcs  version
+6.0.0.1:8333      1   1999999000  100.00% 100.00% 100.00% 100.00% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+[2001:db8::1]:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  99.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad.onion:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  98.99%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.b32.i2p:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  90.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.5:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  89.99%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.6:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  50.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.7:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%  49.99%   999800  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+6.0.0.8:8333      1   1999999000  100.00% 100.00% 100.00% 100.00%   0.00%   999990  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccd.onion:8333      1   1999990000  100.00% 100.00% 100.00% 100.00% 100.00%  1000000  10000c09  70016 "/Satoshi:29.4.2/Knots:20260508/"
+FIXTURE
+    run_census 2000000000 1999999999 "$tmp/dump_recent" > "$tmp/line_recent" || {
+        echo "self-test: awk run failed on the recently-polled fixture" >&2; rc=1; }
+    python3 - "$tmp/line_recent" <<'PY' || rc=1
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.loads(f.read().strip())
+
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-46s got %r want %r" % ("ok  " if ok else "FAIL", label, got, want))
+
+
+check("b2b_reachable (all 9 rated good)", d["b2b_reachable"], 9)
+check("b2b_polled_recently (8, row 9 is stale)", d["b2b_polled_recently"], 8)
+# Every address form is classified, and the stale row is in the good-set view only.
+check("networks (good set, 2 onions)", d["networks"],
+      {"ipv4": 5, "ipv6": 1, "tor": 2, "i2p": 1})
+check("networks_recent (stale onion dropped)", d["networks_recent"],
+      {"ipv4": 5, "ipv6": 1, "tor": 1, "i2p": 1})
+check("sum(networks) == b2b_reachable", sum(d["networks"].values()), d["b2b_reachable"])
+check("sum(networks_recent) == polled_recently",
+      sum(d["networks_recent"].values()), d["b2b_polled_recently"])
+# Both boundaries of every uptime band: 99.00 is p99, 98.99 is p90; 90.00 is p90, 89.99 is
+# p50; 50.00 is p50, 49.99 is low. A 0.00% node is in "low", not dropped.
+check("uptime30d_recent bands", d["uptime30d_recent"],
+      {"p99": 2, "p90": 2, "p50": 2, "low": 2})
+check("sum(uptime30d_recent) == polled_recently",
+      sum(d["uptime30d_recent"].values()), d["b2b_polled_recently"])
+# maxh is 1000000. Rows 7 and 8 sit 200 and 10 blocks back.
+check("max_height", d["max_height"], 1000000)
+check("heights_recent", d["heights_recent"],
+      {"tip": 6, "near": 0, "day": 1, "behind": 1})
+check("h_* (good set, the stale onion is at the tip)",
+      [d["h_tip"], d["h_near"], d["h_day"], d["h_behind"]], [7, 0, 1, 1])
+check("sum(heights_recent) == polled_recently",
+      sum(d["heights_recent"].values()), d["b2b_polled_recently"])
+check("the two height views really do differ",
+      d["heights_recent"]["tip"] != d["h_tip"], True)
+for bucket in ("tip", "near", "day", "behind"):
+    check("sum(heights_by_version_recent.%s)" % bucket,
+          sum(b[bucket] for b in d["heights_by_version_recent"].values()),
+          d["heights_recent"][bucket])
+# One user agent on every row, so the per-UA map is the aggregate.
+check("heights_by_version_recent[the only UA]",
+      d["heights_by_version_recent"]["/Satoshi:29.4.2/Knots:20260508/"],
+      {"tip": 6, "near": 0, "day": 1, "behind": 1})
+check("answered_recent_all", d["answered_recent_all"], 8)
+check("answered_30d_all", d["answered_30d_all"], 9)
 print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
 sys.exit(1 if failed else 0)
 PY
