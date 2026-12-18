@@ -2418,25 +2418,25 @@ function renderSwitched(raw) {
   $("swToNote").textContent = fmt(s.to.alive) + " answered in the last 24 hours";
   $("swBack").textContent = fmt(s.back.n);
   $("swBackNote").textContent = fmt(s.back.alive) + " answered in the last 24 hours";
-  const net = s.to.n - s.back.n;
-  $("swNet").textContent = fmt(Math.abs(net));
-  $("swNetK").textContent = net < 0 ? "net move to SHA256" : "net move to BLAKE2b";
-  $("swNetNote").textContent = "as of " + utcLabel(s.asOf);
+  // Not the net: the confirmation rule removes more switches to SHA256 than to BLAKE2b, so the
+  // difference moves with the rule. The unconfirmed counts show the reader both sides of that.
+  $("swPending").textContent = fmt(s.unTo + s.unBack);
+  $("swPendingNote").textContent = fmt(s.unTo) + " to BLAKE2b \u00b7 " + fmt(s.unBack) + " to SHA256";
   const since = dayLabelFull(new Date(pts[0].ts * 1000));
   $("swLimits").textContent = "These are reachable addresses, not people, and the daily " +
     "records start on " + since + ", so anyone who switched before that is missing. A node " +
-    "that changed address when it switched looks like a new node, which makes this a lower " +
-    "bound. Two things can push it the other way: a home IP address handed to someone else can " +
-    "look like a switch, and a node with several addresses counts once for each.";
+    "that changed address when it switched looks like a new node, so it is missed too. Two things " +
+    "can push the count up: a home IP address handed to someone else can look like a switch, and " +
+    "a node with several addresses counts once for each.";
   drawSwitchedChart();
-  $("swCap").textContent = "Running total since " + since + ", each switch on the day the " +
+  $("swCap").textContent = "Updated once a day, last " + utcLabel(s.asOf) +
+    ". Running total since " + since + ", each switch on the day the " +
     "crawler first saw it, which can be later than it happened; the last few days can still " +
     "rise. Tor and I2P addresses normally stay with " +
     "their owner, so they are the stronger evidence: " + fmt(s.to.durable) + " to BLAKE2b, " +
     fmt(s.back.durable) + " to SHA256. IPv4 and IPv6: " + fmt(s.to.ip) + " and " +
     fmt(s.back.ip) + ". Not counted: changes with fewer than " + fmt(s.need) +
-    " answers so far (" + fmt(s.unTo) + " to BLAKE2b, " + fmt(s.unBack) + " to SHA256) and " +
-    fmt(s.flap) + " addresses that went back and forth. For scale, " + fmt(s.from) +
+    " answers in a row so far, and " + fmt(s.flap) + " addresses that went back and forth. For scale, " + fmt(s.from) +
     " addresses were first seen on SHA256.";
 }
 
