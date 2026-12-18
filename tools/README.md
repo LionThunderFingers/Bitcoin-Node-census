@@ -81,6 +81,33 @@ clone of this repo, so a push here cannot change what runs on the host.
   counts come from), `gen_policy_history.py`, and `seed-publish`'s `data.json` and
   `history.json`. `knots-releases.json` publishes the same map; `census.js` scores the shown
   sample with `data.json`'s ts and falls back to existence-only when the map is absent.
+
+  **Nodes that wore a version before it was released.** From first_seen on, the fork's string
+  verifies, so `seed-census` also remembers addresses. `/var/lib/dnsseed/census-prerelease-marks.tsv`
+  (`$CENSUS_MARKS`, root, mode 0600) holds one `address <tab> version <tab> time` line per BLAKE2b
+  node seen with an official-shaped version that had no tag (extra segments and comments
+  ignored, 29.5 = 29.5.0). A mark is for good, and only for that address with that version. The
+  file is private: never commit or publish it. Only counts leave the host, as the
+  `*_prerelease` fields below, and every generator and `census.js` subtract them.
+  - *When a node is marked.* Only if its last handshake is at or before the cache's `fetched`
+    time and that list lacks the tag. So a stale cache cannot mark someone who upgraded to a
+    genuine release after the last download; those wait, with a warning. No usable cache means
+    no new marks. `seed-census.service` pulls in `knots-tags-fetch.service` first so the list
+    is normally minutes old. The committed fallback list proves nothing here (it is as old as
+    the deploy) but a tag in it does stop marking.
+  - *Removing a wrong mark.* Every new mark is logged with its version and count
+    (`journalctl -u seed-census`). Delete the line, or all of a version:
+    `sed -i '/\tv29.5.2.knots20260508\t/d' /var/lib/dnsseed/census-prerelease-marks.tsv`.
+    Versions are always three-component there. Do it once the tag is in the cache, or the node
+    is marked again. Samples already written keep their counts. The likely cause is a release
+    tagged somewhere the fetcher does not look, or someone building a release before its tag.
+  - *Damaged or missing file.* The census still runs and warns. A damaged file is copied to
+    `*.corrupt-<ts>` and the lines that parse stay in use; the warning repeats until the copy is
+    moved away. Back the file up: marks for a version that is already out cannot be rebuilt.
+  - *Limits.* A fake node that first appears, or changes address or port, after the real tag
+    exists cannot be told apart by its string. Nor can one that only appeared after the last
+    tag download before the release. Self-builders who ran a version before its tag are
+    undercounted, by choice.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
 - `seed-publish` turns the newest census line and the whole series into `data.json`, `history.json`,
   `policy-history.json`, `releases.json`, `spam-share.json`, `knots-releases.json`, `seeds.txt` and
@@ -171,6 +198,7 @@ have always used. Both sets are published side by side; consumers can keep readi
 | `answered_recent_all` | rows of **any** chain whose `lastSuccess` is inside the same freshness window. Still published, but the page no longer divides by it. |
 | `answered_1d_all` | rows of any chain whose `lastSuccess` is inside 24 hours. The denominator for the page's "BLAKE2b share of what answered" tile, paired with `b2b_answered_1d` so numerator and denominator share a window. |
 | `answered_30d_all` | rows of any chain whose `lastSuccess` is inside 30 days. |
+| `versions_prerelease`, `versions_storage_prerelease`, `heights_by_version_prerelease`, `heights_by_version_recent_prerelease` | how many of the nodes in the map of the same name wore that version before it was released. Same shape and keys, only user agents with such a node. The maps themselves still count everyone: subtract to get the real release. Absent means not checked. |
 
 `max_height` is deliberately **not** recomputed over the polled set. It is an existing
 published field, `seed-publish` picks the in-force policy epoch from it, and the robust-tip

@@ -101,6 +101,7 @@ from policy_model import (  # noqa: F401
     merge_versions_storage, storage_total,
     is_verified_knots, load_known_tags, load_known_tag_names, tags_from_names,
     tag_tuple, ua_tuple, load_known_tag_first_seen, tags_from_first_seen,
+    PRERELEASE_PREFIX, count_of, set_aside_prerelease,
 )
 PY
 
@@ -685,6 +686,103 @@ PY
         echo "FAIL  seed-publish --no-git did not complete over the late-tag fixture" >&2
         rc=1
     fi
+
+    # ---- nodes that wore the version before it was released (*_prerelease) ------------
+    # The same late tag, with seed-census's marks in the samples. 29.5.2 at T: the fork's 5
+    # rated-good / 7 polled nodes are marked in every sample; 20 genuine ones join at T+3600.
+    echo "--- pre-release nodes through --no-git ---"
+    python3 - "$lt" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+T = 1000003600
+A, F = "/Satoshi:29.5.1/Knots:20260508/", "/Satoshi:29.5.2/Knots:20260508/"
+V = "/Satoshi:29.5.2(x)/Knots:20260508/"
+hb = lambda n: {"tip": n, "near": 0, "day": 0, "behind": 0}
+st = lambda a, p: {"archival": a, "pruned": p, "other": 0}
+
+
+def rec(ts, genuine):
+    """3 of the 5 rated-good fork nodes carry a vanity comment, so the raw keys differ."""
+    v = {A: 60, F: 2 + genuine, V: 3}
+    s = {A: st(60, 0), F: st(2 + genuine, 2), V: st(3, 0)}
+    return {"ts": ts, "dump_ts": ts, "total": 200, "reachable": 100, "b2b": 100,
+            "b2b_reachable": sum(v.values()), "b2b_polled_recently": sum(v.values()) + 2,
+            "max_height": 986200, "h_tip": sum(v.values()), "h_near": 0, "h_day": 0, "h_behind": 0,
+            "storage_archival": sum(v.values()), "storage_pruned": 2, "storage_other": 0,
+            "versions": v, "versions_prerelease": {F: 2, V: 3},
+            "heights_by_version": {k: hb(n) for k, n in v.items()},
+            "heights_by_version_prerelease": {F: hb(2), V: hb(3)},
+            "versions_storage": s,
+            "versions_storage_prerelease": {F: st(2, 2), V: st(3, 0)},
+            "heights_recent": hb(sum(v.values()) + 2),
+            "heights_by_version_recent": {k: hb(sum(b.values())) for k, b in s.items()},
+            "heights_by_version_recent_prerelease": {F: hb(4), V: hb(3)}}
+
+
+full = [rec(T - 3600, 0), rec(T, 0), rec(T + 3600, 20)]
+for name, recs in (("pre-fork", full[:2]), ("pre-full", full)):
+    os.makedirs(os.path.join(d, name))
+    with open(os.path.join(d, name + ".jsonl"), "w", newline="\n") as f:
+        f.writelines(json.dumps(r) + "\n" for r in recs)
+PY
+    _pre_ok=1
+    for _n in pre-fork pre-full; do
+        cp "$gw/policies.json" "$lt/$_n/policies.json"
+        KNOTS_TAGS_CACHE="$lt/tags.json" CENSUS="$lt/$_n.jsonl" WORK="$lt/$_n" \
+            POLICIES="$lt/$_n/policies.json" CESSPOOL_CACHE="$st_tmp/nocache" \
+            "$0" --no-git >/dev/null 2>&1 || _pre_ok=0
+    done
+    if [ "$_pre_ok" -eq 1 ]; then
+        python3 -I - "$lt" <<'PY' || rc=1
+import json, os, sys
+d = sys.argv[1]
+T = 1000003600
+A, F = "/Satoshi:29.5.1/Knots:20260508/", "/Satoshi:29.5.2/Knots:20260508/"
+load = lambda *p: json.load(open(os.path.join(d, *p), encoding="utf-8"))
+failed = 0
+
+
+def check(label, got, want):
+    global failed
+    ok = got == want
+    failed += not ok
+    print("%s  %-56s got %r want %r" % ("ok  " if ok else "FAIL", label, got, want))
+
+
+# Tag out, only the fork wears it: exactly as if the release had no nodes.
+o = load("pre-fork", "data.json")
+check("only marked nodes: not in enforcing_versions", o["enforcing_versions"], [A])
+check("only marked nodes: no releases.json row",
+      [r["ua"] for r in load("pre-fork", "releases.json")], [A])
+check("only marked nodes: none enforcing", o["heights_by_enforcement"]["enforcing"]["tip"], 60)
+# 20 genuine nodes join.
+n = load("pre-full", "data.json")
+check("raw versions still counts everyone, canonical", n["versions"], {A: 60, F: 25})
+check("versions_prerelease, canonical keys", n["versions_prerelease"], {F: 5})
+check("versions_storage_prerelease, canonical keys", n["versions_storage_prerelease"],
+      {F: {"archival": 5, "pruned": 2, "other": 0}})
+check("the release is listed as enforcing now", F in n["enforcing_versions"], True)
+for field, want in (("heights_by_enforcement", (80, 5)), ("heights_by_enforcement_recent", (80, 7))):
+    check(field + ": marked on the other side",
+          (n[field]["enforcing"]["tip"], n[field]["not_enforcing"]["tip"]), want)
+check("history.json enforcing", [p["enforcing"] for p in load("pre-full", "history.json")],
+      [60, 60, 80])
+ph = load("pre-full", "policy-history.json")
+check("policy-history.json buckets", [(p["buckets"]["pre"], p["buckets"]["m180"]) for p in ph],
+      [(5, 60), (5, 60), (5, 80)])
+check("policy-history.json buckets_recent",
+      [(p["buckets_recent"]["pre"], p["buckets_recent"]["m180"]) for p in ph],
+      [(7, 60), (7, 60), (7, 80)])
+r = {x["ua"]: x for x in load("pre-full", "releases.json")}[F]
+check("releases.json row: starts with the genuine nodes, both counts 20",
+      (r["first_ts"], r["now_count"], r["nodes_now"], r["nodes_peak"]), (T + 3600, 20, 20, 20))
+print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
+sys.exit(1 if failed else 0)
+PY
+    else
+        echo "FAIL  seed-publish --no-git did not complete over the pre-release fixture" >&2
+        rc=1
+    fi
     exit $rc
 fi
 
@@ -795,6 +893,17 @@ raw_storage = d.get("versions_storage")
 if isinstance(raw_storage, dict):
     d["versions_storage"] = merge_versions_storage(raw_storage)
 
+# *_prerelease (additive): how many nodes of the map of the same name wore that version before
+# it was released (seed-census keeps the addresses; only counts ever get here). Same canonical
+# keys as their map, so a reader can subtract one from the other.
+if isinstance(d.get("versions_prerelease"), dict):
+    merged = {}
+    for ua, count in d["versions_prerelease"].items():
+        merged[canonicalize(ua)] = merged.get(canonicalize(ua), 0) + count_of(count)
+    d["versions_prerelease"] = merged
+if isinstance(d.get("versions_storage_prerelease"), dict):
+    d["versions_storage_prerelease"] = merge_versions_storage(d["versions_storage_prerelease"])
+
 # The page decides enforcement by exact string lookup in this list against the keys of
 # d["versions"]. Generate it from the classifier over every user agent this sample
 # publishes (the merged versions keys, the merged versions_storage keys, and the raw
@@ -823,7 +932,11 @@ seen = set()
 for field in ("versions", "versions_storage", "heights_by_version",
               "heights_by_version_recent"):
     if isinstance(d.get(field), dict):
-        seen.update(d[field].keys())
+        # A user agent worn ONLY by nodes that had it before the release is not listed: nobody
+        # is running that release yet. One worn by both is, and the reader subtracts.
+        seen.update(ua for ua in set_aside_prerelease(
+            {ua: count_of(v) for ua, v in d[field].items()}, d.get(field + "_prerelease"))
+            if not ua.startswith(PRERELEASE_PREFIX))
 d["enforcing_versions"] = enforcing_versions(seen, min_version, None, sample_ts)
 
 # Which policy those heights and that enforcing list belong to, by name, plus the next one
@@ -855,7 +968,9 @@ d["heights"] = {
 # the page can put its height table on the same population as everything else. Additive:
 # heights_by_enforcement keeps its rated-good population and its meaning, because other
 # readers of data.json already have it.
-def _split_by_enforcement(hbv):
+#
+# `marked` is the map's *_prerelease twin: those nodes are never enforcing, whatever the string.
+def _split_by_enforcement(hbv, marked):
     split = {
         "enforcing": {"tip": 0, "near": 0, "day": 0, "behind": 0},
         "not_enforcing": {"tip": 0, "near": 0, "day": 0, "behind": 0},
@@ -865,18 +980,21 @@ def _split_by_enforcement(hbv):
                 else split["not_enforcing"])
         if not isinstance(buckets, dict):
             buckets = {}
+        early = marked.get(ua) if isinstance(marked, dict) else None
+        if not isinstance(early, dict):
+            early = {}
         for bucket in ("tip", "near", "day", "behind"):
-            try:
-                side[bucket] += int(buckets.get(bucket, 0) or 0)
-            except (TypeError, ValueError):
-                pass
+            n = count_of(buckets.get(bucket))
+            m = max(0, min(n, count_of(early.get(bucket))))
+            side[bucket] += n - m
+            split["not_enforcing"][bucket] += m
     return split
 
 
 for _src, _dst in (("heights_by_version", "heights_by_enforcement"),
                    ("heights_by_version_recent", "heights_by_enforcement_recent")):
     if isinstance(d.get(_src), dict):
-        d[_dst] = _split_by_enforcement(d[_src])
+        d[_dst] = _split_by_enforcement(d[_src], d.get(_src + "_prerelease"))
 
 print(json.dumps(d, indent=1, sort_keys=True))
 PY
@@ -969,7 +1087,8 @@ for line in lines:
     # count as enforcing in samples taken before T.
     rec_ts = as_int(rec.get("ts"))
     enforcing_count = sum(
-        as_int(count) for ua, count in versions.items()
+        as_int(count) for ua, count in
+        set_aside_prerelease(versions, rec.get("versions_prerelease")).items()
         if classify_enforcing(ua, min_version, None, rec_ts)
     )
     point = {

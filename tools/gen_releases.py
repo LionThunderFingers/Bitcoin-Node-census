@@ -56,14 +56,14 @@ import json
 import sys
 
 try:
-    from policy_model import (canonicalize, is_verified_knots, knots_first_seen,
-                              load_known_tags, merge_versions_storage, storage_total,
-                              ua_tuple)
+    from policy_model import (PRERELEASE_PREFIX, canonicalize, is_verified_knots,
+                              knots_first_seen, load_known_tags, merge_versions_storage,
+                              set_aside_prerelease, storage_total, ua_tuple)
 except ImportError:  # running from another directory
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import (canonicalize, is_verified_knots, knots_first_seen,
-                              load_known_tags, merge_versions_storage, storage_total,
-                              ua_tuple)
+    from policy_model import (PRERELEASE_PREFIX, canonicalize, is_verified_knots,
+                              knots_first_seen, load_known_tags, merge_versions_storage,
+                              set_aside_prerelease, storage_total, ua_tuple)
 
 PEAK_FLOOR = 50
 
@@ -99,7 +99,9 @@ def _storage_counts(rec):
                        ("storage_other", "other")):
         if field in rec and sum(b[key] for b in merged.values()) != _as_int(rec.get(field)):
             return None
-    return denom, counts
+    # After the denominator is fixed: nodes that wore a version before its release leave that
+    # release's row but stay in the population (see counted() in build_releases).
+    return denom, set_aside_prerelease(counts, rec.get("versions_storage_prerelease"))
 
 
 def _version_counts(rec):
@@ -120,7 +122,7 @@ def _version_counts(rec):
         total += n
     if total != reach or not merged:
         return None
-    return reach, merged
+    return reach, set_aside_prerelease(merged, rec.get("versions_prerelease"))
 
 
 def _parse_samples(lines):
@@ -198,6 +200,8 @@ def build_releases(lines, tags=None):
     since = {}
 
     def counted(ua, ts):
+        if ua.startswith(PRERELEASE_PREFIX):
+            return False        # wore this version before it was released: never the release
         if ua not in since:
             since[ua] = (0 if ua_tuple(ua) is None
                          else knots_first_seen(ua, tags))
@@ -542,6 +546,25 @@ def _run_self_test():
     # The same series with the storage split alone: one basis throughout, named as such.
     st_only = {r["ua"]: r for r in rel([MIX[1]])}
     check("storage-only release", st_only[A]["days_to_basis"], "storage")
+
+    # Nodes that wore the version before it was released (the *_prerelease fields), both bases.
+    # 60 nodes wear 29.5.0; 10 of them (20 of 80 polled) had it before its tag.
+    def early(ts, n, m, sn, sm):
+        return json.dumps({
+            "ts": ts, "b2b_reachable": 40 + n, "versions": {A: 40, B: n},
+            "versions_prerelease": {B: m} if m else {},
+            "versions_storage": {A: {"archival": 40}, B: {"archival": sn}},
+            "versions_storage_prerelease": {B: {"archival": sm}} if sm else {},
+            "storage_archival": 40 + sn})
+    e = {r["ua"]: r for r in rel([early(5000, 10, 10, 20, 20), early(6000, 60, 10, 80, 20)])}
+    check("pre-release nodes cannot start the row", e[B]["first_ts"], 6000)
+    check("...nor count on the rated-good basis", (e[B]["now_count"], e[B]["peak_count"]), (50, 50))
+    check("...nor on the storage basis", (e[B]["nodes_now"], e[B]["nodes_peak"]), (60, 60))
+    check("...but stay in both denominators", (e[B]["now_pct"], e[B]["nodes_now_pct"]), (50.0, 50.0))
+    check("other rows do not move", (e[A]["now_count"], e[A]["nodes_now"]), (40, 40))
+    check("no row of their own", sorted(e), sorted([A, B]))
+    check("only pre-release nodes: no row at all",
+          B in {r["ua"] for r in rel([early(5000, 10, 10, 20, 20)])}, False)
 
     print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
     return 1 if failed else 0

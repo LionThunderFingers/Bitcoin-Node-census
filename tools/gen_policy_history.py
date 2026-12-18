@@ -31,11 +31,11 @@ import sys
 
 try:
     from policy_model import (load_known_tags, merge_versions_storage, parse_policies,
-                              policy_bucket, storage_total)
+                              policy_bucket, set_aside_prerelease, storage_total)
 except ImportError:
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
     from policy_model import (load_known_tags, merge_versions_storage, parse_policies,
-                              policy_bucket, storage_total)
+                              policy_bucket, set_aside_prerelease, storage_total)
 
 
 def _as_int(v):
@@ -100,8 +100,8 @@ def _storage_buckets(rec, ids, policies, tags, ts=None):
             return None
     buckets = {k: 0 for k in ids}
     total = 0
-    for ua, split in merged.items():
-        n = storage_total(split)
+    counts = {ua: storage_total(split) for ua, split in merged.items()}
+    for ua, n in set_aside_prerelease(counts, rec.get("versions_storage_prerelease")).items():
         if n <= 0:
             continue
         buckets[policy_bucket(str(ua), policies, tags, ts)] += n
@@ -142,7 +142,9 @@ def build_policy_history(lines, policies, tags=None):
             continue
         buckets = {k: 0 for k in ids}
         total = 0
-        for ua, count in versions.items():
+        # Nodes that wore a version before its release come back under a key that buckets as
+        # "pre"; the total is unchanged.
+        for ua, count in set_aside_prerelease(versions, rec.get("versions_prerelease")).items():
             n = _as_int(count)
             if n <= 0:
                 continue
@@ -350,6 +352,16 @@ def _run_self_test():
     check("decimate of one point", decimate(series[:1]) == series[:1], True)
     # A series entirely inside the window is returned unchanged, points and objects alike.
     check("decimate of a 10-day series", decimate(recent[-240:]) == recent[-240:], True)
+
+    # Nodes that wore the version before it was released count as "pre" on both bases.
+    _B = "/Satoshi:29.5.0/Knots:20270101/"
+    pr = build_policy_history([json.dumps({
+        "ts": 1000, "b2b_reachable": 5, "versions": {_B: 5}, "versions_prerelease": {_B: 2},
+        "versions_storage": {_B: {"archival": 5, "pruned": 4}}, "b2b_polled_recently": 9,
+        "versions_storage_prerelease": {_B: {"archival": 2, "pruned": 1}}})], POL, TAGS)[0]
+    check("pre-release nodes bucket as pre", pr["buckets"], {"pre": 2, "m45": 0, "m180": 3})
+    check("pre-release nodes bucket as pre, polled", pr["buckets_recent"],
+          {"pre": 3, "m45": 0, "m180": 6})
 
     print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
     return 1 if failed else 0

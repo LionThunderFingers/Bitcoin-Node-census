@@ -51,12 +51,12 @@ import sys
 from datetime import date, timedelta
 
 try:
-    from policy_model import (is_verified_knots, load_known_tags,
-                              merge_versions_storage, storage_total)
+    from policy_model import (is_verified_knots, load_known_tags, merge_versions_storage,
+                              set_aside_prerelease, storage_total)
 except ImportError:  # running from another directory
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import (is_verified_knots, load_known_tags,
-                              merge_versions_storage, storage_total)
+    from policy_model import (is_verified_knots, load_known_tags, merge_versions_storage,
+                              set_aside_prerelease, storage_total)
 
 _DAY = 86400
 _EPOCH = date(1970, 1, 1)
@@ -322,7 +322,9 @@ def census_samples(lines, day_ts=None):
                 vs[str(ua)] = n
         if sum(vs.values()) != reach:
             continue
-        samples.append((ts, vs))
+        # Nodes that wore a version before its release move to a key ua_group() does not
+        # verify, so they fold into "other" (or Plumb), never into the release's band.
+        samples.append((ts, set_aside_prerelease(vs, rec.get("versions_prerelease"))))
     samples.sort(key=lambda p: p[0])
     out = {}
     for ts, vs in samples:
@@ -374,7 +376,7 @@ def census_storage_samples(lines, day_ts=None):
             continue
         if "b2b_polled_recently" in rec and total != _as_int(rec.get("b2b_polled_recently")):
             continue
-        samples.append((ts, vs))
+        samples.append((ts, set_aside_prerelease(vs, rec.get("versions_storage_prerelease"))))
     samples.sort(key=lambda p: p[0])
     out = {}
     for ts, vs in samples:
@@ -938,6 +940,21 @@ def _run_self_test():
             check("s2 is in the same order and length as s",
                   all(len(r["s2"]) == len(r["s"]) == len(out["groups"])
                       for r in out["days"] if "s2" in r), True)
+            # Nodes that wore 29.5.1 before it was released: "other" on both bases, and a
+            # wrapper that names itself Plumb stays Plumb. The node counts do not move.
+            BP = B + "Plumb:18/"
+            row = build(d, cen[:1] + [both(
+                D0 + _DAY + 10, {A: 60, B: 30, BP: 10},
+                {A: {"archival": 60, "pruned": 20, "other": 0},
+                 B: {"archival": 40, "pruned": 30, "other": 0},
+                 BP: {"archival": 10, "pruned": 0, "other": 0}},
+                {"versions_prerelease": {B: 10, BP: 10},
+                 "versions_storage_prerelease": {B: {"archival": 10, "pruned": 6}}})],
+                None, TAGS)["days"][1]
+            check("pre-release nodes fold into other (rated good)",
+                  (row["s"], row["c"]), ([60.0, 20.0, 10.0, 10.0], 100))
+            check("pre-release nodes fold into other (polled)",
+                  (row["s2"], row["c2"]), ([50.0, 33.8, 6.2, 10.0], 160))
             # A renamed fork claiming a real version lands in "other" on BOTH bases, which is
             # the whole point of the ua_group fix: it must not inflate the release band in
             # either population.

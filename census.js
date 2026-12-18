@@ -350,7 +350,13 @@ function render(d) {
 // null when neither is usable, so callers print an em-dash instead of inventing a
 // denominator. The per-release keys of both fields are canonicalized by the publisher, so
 // exact-string membership in enforcing_versions works against either.
+//
+// A row is split in two when some of its nodes wore that version string before the version was
+// released (the *_prerelease maps): those go on a row of their own with early: true, which is
+// never the release and never enforcing. The two rows add up to the published count. While the
+// string matches no release at all there is nothing to tell apart, so the row stays whole.
 const obj = v => (v && typeof v === "object" && !Array.isArray(v)) ? v : null;
+const earlySplit = (ua, map) => isVerifiedKnots(ua, sampleTs()) && obj(map) ? map[ua] : null;
 function softwareBasis(d) {
   const vs = obj(d.versions_storage);
   if (vs) {
@@ -362,7 +368,13 @@ function softwareBasis(d) {
       const ar = Math.max(0, numOr(e.archival, 0)),
             pr = Math.max(0, numOr(e.pruned, 0)),
             ot = Math.max(0, numOr(e.other, 0));
-      rows.push({ ua: String(ua), archival: ar, pruned: pr, total: ar + pr + ot });
+      const m = obj(earlySplit(ua, d.versions_storage_prerelease)) || {};
+      const part = (k, max) => clamp(numOr(m[k], 0), 0, max);
+      const ma = part("archival", ar), mp = part("pruned", pr), mt = ma + mp + part("other", ot);
+      const whole = ar + pr + ot;
+      if (mt > 0) rows.push({ ua: String(ua), archival: ma, pruned: mp, total: mt, early: true });
+      if (mt === 0 || mt < whole)
+        rows.push({ ua: String(ua), archival: ar - ma, pruned: pr - mp, total: whole - mt });
       a += ar; p += pr; o += ot;
     }
     const total = a + p + o;
@@ -377,7 +389,10 @@ function softwareBasis(d) {
     let total = 0;
     for (const [ua, n] of Object.entries(ver)) {
       const c = Math.max(0, numOr(n, 0));
-      rows.push({ ua: String(ua), archival: null, pruned: null, total: c });
+      const m = clamp(numOr(earlySplit(ua, d.versions_prerelease), 0), 0, c);
+      if (m > 0) rows.push({ ua: String(ua), archival: null, pruned: null, total: m, early: true });
+      if (m === 0 || m < c)
+        rows.push({ ua: String(ua), archival: null, pruned: null, total: c - m });
       total += c;
     }
     if (rows.length && total > 0) {
@@ -437,7 +452,7 @@ function readiness(basis, list) {
   if (!basis || !Array.isArray(list)) return null;
   const set = new Set(list.map(String));
   let ready = 0;
-  for (const r of basis.rows) if (set.has(r.ua)) ready += r.total;
+  for (const r of basis.rows) if (!r.early && set.has(r.ua)) ready += r.total;
   return { ready, notReady: Math.max(0, basis.total - ready),
            pct: basis.total > 0 ? clamp(ready / basis.total * 100, 0, 100) : null };
 }
@@ -448,6 +463,7 @@ function readiness(basis, list) {
 // An official-SHAPED user agent for a version Knots never published is named as such: not a
 // release, not a release candidate, and never counted as enforcing. Checked after the two
 // fork tests so a renamed fork keeps its own, more specific label.
+const EARLY_TAG = "used this version string before it was released, not counted as the release";
 function releaseTag(ua) {
   if (/oracle/i.test(ua)) return "unverified third-party build";
   if (!/Knots/i.test(ua)) return "not Knots, but claims the BLAKE2b bit";
@@ -876,14 +892,15 @@ function renderSoftware() {
   const rows = new Map();
   if (basis) {
     for (const r of basis.rows) {
-      const prev = rows.get(r.ua);
+      const key = (r.early ? "\u0001" : "") + r.ua;   // no user agent holds a control character
+      const prev = rows.get(key);
       // One line per canonical release even if the publisher ever emits two keys that
       // canonicalize together: sum rather than overwrite.
-      rows.set(r.ua, prev
-        ? { ua: r.ua, archival: prev.archival === null ? r.archival : prev.archival + r.archival,
+      rows.set(key, prev
+        ? { ua: r.ua, early: r.early, archival: prev.archival === null ? r.archival : prev.archival + r.archival,
             pruned: prev.pruned === null ? r.pruned : prev.pruned + r.pruned,
             total: prev.total + r.total }
-        : { ua: r.ua, archival: r.archival, pruned: r.pruned, total: r.total });
+        : { ua: r.ua, early: r.early, archival: r.archival, pruned: r.pruned, total: r.total });
     }
   }
   // Releases the crawler has seen before but not in this sample: kept, at zero, and
@@ -907,25 +924,25 @@ function renderSoftware() {
   // Name it instead. The raw "" key is still what every lookup uses, so enforcing
   // membership, releases.json matching and the sums are untouched.
   const uaLabel = ua => ua === "" ? "(no user agent)" : ua;
-  const nameCell = ua => {
-    const tag = releaseTag(ua);
+  const nameCell = (ua, early) => {
+    const tag = early ? EARLY_TAG : releaseTag(ua);
     return el("td", { class: "ua" }, uaLabel(ua),
       tag ? el("span", { class: "tag" }, " — " + tag) : null);
   };
-  const enfCell = ua => enfSet ? (enfSet.has(ua) ? "yes" : "no") : DASH;
+  const enfCell = r => enfSet ? (!r.early && enfSet.has(r.ua) ? "yes" : "no") : DASH;
 
   const body = [...rows.values()].sort((a, b) => b.total - a.total ||
     (a.ua < b.ua ? -1 : a.ua > b.ua ? 1 : 0));
   $("versionRows").replaceChildren(...(body.length
     ? body.map(r => {
-        const x = rel.get(r.ua) || null;
+        const x = r.early ? null : rel.get(r.ua) || null;   // first seen / peak are the release's
         return el("tr", null,
-          nameCell(r.ua),
+          nameCell(r.ua, r.early),
           el("td", { class: "n" }, r.archival === null ? DASH : fmt(r.archival)),
           el("td", { class: "n" }, r.pruned === null ? DASH : fmt(r.pruned)),
           el("td", { class: "n" }, fmt(r.total)),
           el("td", { class: "n" }, pctStr(pctOf(r.total, basis.total))),
-          el("td", { class: "n" }, enfCell(r.ua)),
+          el("td", { class: "n" }, enfCell(r)),
           el("td", { class: "n" }, dayOf(x && x.first_ts)),
           el("td", { class: "n" }, peakCell(x)));
       })
@@ -1015,7 +1032,7 @@ const VP_FIXED = { older: "var(--vp-older)", rc: "var(--vp-rc)",
 const VP_SAT = /\/Satoshi:(\d+)\.(\d+)(?:\.(\d+))?(?=[(\/])/;
 let VP_OPEN = null;              // key of the slice whose breakdown is open
 
-function vpClassify(ua) {
+function vpClassify(ua, early) {
   if (/plumb/i.test(ua)) {
     const m = /plumb:?(\d+)/i.exec(ua);
     return { key: "plumb", sub: m ? "Plumb " + Number(m[1]) : "Plumb (no version number)" };
@@ -1025,6 +1042,7 @@ function vpClassify(ua) {
   // present a made-up rc as an official pre-release. This subsumes the old
   // oracle/not-Knots test (both fail the shape check) and also catches a modified Knots
   // segment, e.g. a git build /Knots:20260508-abc1234/, which used to be drawn as a release.
+  if (early) return { key: "other", sub: ua + " — " + EARLY_TAG };
   if (!isVerifiedKnots(ua, sampleTs())) return { key: "other", sub: ua };
   if (/rc\d/i.test(ua)) return { key: "rc", sub: ua };
   const m = VP_SAT.exec(ua);
@@ -1044,7 +1062,7 @@ function vpSlices(basis) {
   };
   for (const r of basis.rows) {
     if (!(r.total > 0)) continue;
-    const c = vpClassify(r.ua);
+    const c = vpClassify(r.ua, r.early);
     add(c.key, c.ver ? { kind: "knots", ver: c.ver, name: "Knots " + c.ver.join(".") }
                      : { kind: c.key }, c.sub, r.total);
   }
