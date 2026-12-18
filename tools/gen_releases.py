@@ -4,7 +4,8 @@
 One row per canonical release ever seen:
   {ua, first_ts, last_ts, peak_pct, peak_count, peak_ts, now_pct, now_count,
    nodes_peak, nodes_peak_ts, nodes_peak_pct, nodes_peak_basis,
-   nodes_now, nodes_now_pct, nodes_now_basis, knots_release}
+   nodes_now, nodes_now_pct, nodes_now_basis, knots_release,
+   days_to_25, days_to_50, days_to_75, days_to_basis}
 
 A user agent in the official Knots release SHAPE that matches no real tag in either Knots
 repository (github.com/bitcoinknots/bitcoin or github.com/knots-dev/bitcoin, where the
@@ -39,6 +40,15 @@ the rated-good set excludes pruned nodes, so a release's count STEPS UP on the s
 the seed first publishes versions_storage. That is a measurement change, not adoption, and
 a row whose peak and now come from different bases says so rather than hiding it.
 
+days_to_25 / _50 / _75 (additive) are the upgrade curve: days from first_ts to the first
+sample at which the release held that share of the population, one decimal, null when it
+never reached it. Only samples at or above PEAK_FLOOR are eligible -- when the crawler knew
+six nodes the first release it saw held 100% of them within the hour, and "reached 75% in
+0.0 days" would then be the headline figure. days_to_basis names the population the
+crossings were measured over ("storage", "versions", or "mixed" when a release's own curve
+spans the sample where the seed started publishing versions_storage), null when none was
+reached.
+
 Run: `python3 gen_releases.py CENSUS_JSONL` writes the JSON array to stdout.
 Test: `python3 gen_releases.py --self-test`.
 """
@@ -54,6 +64,9 @@ except ImportError:  # running from another directory
                               merge_versions_storage, storage_total, ua_tuple)
 
 PEAK_FLOOR = 50
+
+# Upgrade speed: the shares a release has to reach for days_to_25 / _50 / _75.
+UPGRADE_THRESHOLDS = (25, 50, 75)
 
 
 def _as_int(v):
@@ -182,6 +195,13 @@ def build_releases(lines, tags=None):
             "nodes_peak": None, "nodes_peak_ts": None, "nodes_peak_pct": None,
             "nodes_peak_basis": None, "nodes_now": 0, "nodes_now_pct": 0.0,
             "nodes_now_basis": None,
+            # Upgrade speed (additive): days from first_ts to the first sample at which this
+            # release held 25 / 50 / 75 percent of the population, null when it never did.
+            # _thr_ts / _thr_basis are working state and are dropped before the row is
+            # emitted.
+            "days_to_25": None, "days_to_50": None, "days_to_75": None,
+            "days_to_basis": None,
+            "_thr_ts": {}, "_thr_basis": {},
             # Additive. True only for a user agent whose leading /Satoshi:X.Y.Z/Knots:DATE/
             # segment matches a real Knots tag; false for every fork and wrapper. Rows for
             # which it would be false AND the shape is official are not emitted at all.
@@ -217,6 +237,16 @@ def build_releases(lines, tags=None):
                 if a["nodes_peak"] is None or count > a["nodes_peak"]:
                     a["nodes_peak"], a["nodes_peak_ts"], a["nodes_peak_basis"] = count, ts, basis
                     a["nodes_peak_pct"] = count / denom * 100.0 if denom >= PEAK_FLOOR else None
+                # Earliest sample at which this release held each threshold share. Only
+                # samples at or above PEAK_FLOOR count: when the crawler knew 6 nodes, the
+                # first release it saw held 100% of them within the hour, and calling that
+                # "reached 75% in 0.0 days" would be the headline of the panel.
+                if denom >= PEAK_FLOOR:
+                    share = count / denom * 100.0
+                    for thr in UPGRADE_THRESHOLDS:
+                        if share >= thr and thr not in a["_thr_ts"]:
+                            a["_thr_ts"][thr] = ts
+                            a["_thr_basis"][thr] = basis
 
     for ua, a in acc.items():
         if legacy:
@@ -227,6 +257,23 @@ def build_releases(lines, tags=None):
             c = now_counts.get(ua, 0)
             a["nodes_now"], a["nodes_now_basis"] = c, now_basis
             a["nodes_now_pct"] = c / now_denom * 100.0 if now_denom > 0 else 0.0
+        # Days from first sighting to each threshold, one decimal. Measured from first_ts,
+        # which is the min over every valid sample, so a crossing can never predate it and
+        # the figure can never be negative; the max() is belt and braces.
+        #
+        # days_to_basis says which population the crossings were measured over, so a release
+        # whose curve spans the sample where the seed began publishing versions_storage reads
+        # as "mixed" rather than quietly comparing a rated-good share with a polled one.
+        bases = set()
+        for thr in UPGRADE_THRESHOLDS:
+            ts = a["_thr_ts"].get(thr)
+            if ts is None:
+                continue
+            a["days_to_%d" % thr] = round(max(0, ts - a["first_ts"]) / 86400.0, 1)
+            bases.add(a["_thr_basis"][thr])
+        if bases:
+            a["days_to_basis"] = bases.pop() if len(bases) == 1 else "mixed"
+        del a["_thr_ts"], a["_thr_basis"]
 
     # An official-SHAPED user agent that matches no release tag is a fork wearing a release
     # number, not a release: no row. Anything not in that shape is left exactly as it was.
@@ -376,6 +423,67 @@ def _run_self_test():
     check("mixed A nodes_peak", mixed[A]["nodes_peak"], 90)
     check("mixed B switches basis",
           (mixed[B]["nodes_peak_basis"], mixed[B]["nodes_peak"]), ("storage", 50))
+
+    # --- upgrade speed: days_to_25 / _50 / _75 ------------------------------------
+    # Day-scale timestamps, because the figure is in days and the fixtures above span
+    # seconds. C is the incumbent at 100%; A appears a day in and climbs past each
+    # threshold on a known day, so every number below is checkable by hand.
+    T0 = 1700000000
+    D = 86400
+    UP = [
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":100}}' % (T0, C),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":90,"%s":10}}' % (T0 + 1 * D, C, A),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":75,"%s":25}}' % (T0 + 2 * D, C, A),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":50,"%s":50}}' % (T0 + 5 * D, C, A),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":25,"%s":75}}' % (T0 + 10 * D, C, A),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":10,"%s":65,"%s":25}}'
+        % (T0 + 12 * D, C, A, B),
+        # Sub-floor: B is 100% of 10 nodes. It must not be credited with 50% or 75%.
+        '{"ts":%d,"b2b_reachable":10,"versions":{"%s":10}}' % (T0 + 13 * D, B),
+    ]
+    up = {r["ua"]: r for r in rel(UP)}
+    check("A first_ts is the day it appeared", up[A]["first_ts"], T0 + 1 * D)
+    check("A days_to_25", up[A]["days_to_25"], 1.0)
+    check("A days_to_50", up[A]["days_to_50"], 4.0)
+    check("A days_to_75", up[A]["days_to_75"], 9.0)
+    check("A days_to_basis", up[A]["days_to_basis"], "versions")
+    check("the incumbent crossed everything on day 0",
+          (up[C]["days_to_25"], up[C]["days_to_50"], up[C]["days_to_75"]), (0.0, 0.0, 0.0))
+    # B reached 25% once and never more. Its 100%-of-10-nodes sample is below the floor and
+    # must not fill in the other two.
+    check("B days_to_25", up[B]["days_to_25"], 0.0)
+    check("B never reached 50", up[B]["days_to_50"], None)
+    check("B never reached 75", up[B]["days_to_75"], None)
+    check("days_to are monotone where they exist",
+          all(r["days_to_25"] <= r["days_to_50"] <= r["days_to_75"]
+              for r in up.values()
+              if r["days_to_75"] is not None), True)
+    check("no days_to is negative",
+          all(v >= 0 for r in up.values() for v in
+              (r["days_to_25"], r["days_to_50"], r["days_to_75"]) if v is not None), True)
+    check("the working state is not published",
+          any(k.startswith("_thr") for r in up.values() for k in r), False)
+    # A release the floor never let through at all: every threshold is null, not 0.
+    tiny = {r["ua"]: r for r in rel(['{"ts":1000,"b2b_reachable":5,"versions":{"%s":5}}' % A])}
+    check("sub-floor-only release has no upgrade curve",
+          (tiny[A]["days_to_25"], tiny[A]["days_to_basis"]), (None, None))
+
+    # "mixed": a release whose own curve spans the sample where versions_storage arrived, so
+    # its 25% was measured over the rated-good set and its 50% over the wider polled one.
+    MIX = [
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":70,"%s":30}}' % (T0, C, A),
+        '{"ts":%d,"b2b_reachable":100,"versions":{"%s":40,"%s":60},'
+        '"storage_archival":100,"storage_pruned":0,"storage_other":0,'
+        '"versions_storage":{"%s":{"archival":40,"pruned":0,"other":0},'
+        '"%s":{"archival":60,"pruned":0,"other":0}}}' % (T0 + 3 * D, C, A, C, A),
+    ]
+    mx = {r["ua"]: r for r in rel(MIX)}
+    check("mixed-basis release", mx[A]["days_to_basis"], "mixed")
+    check("mixed 25 on the first sample", mx[A]["days_to_25"], 0.0)
+    check("mixed 50 on the storage sample", mx[A]["days_to_50"], 3.0)
+    # The same series with the storage split alone: one basis throughout, named as such.
+    st_only = {r["ua"]: r for r in rel([MIX[1]])}
+    check("storage-only release", st_only[A]["days_to_basis"], "storage")
 
     print("\n%s" % ("ALL PASS" if not failed else "%d FAILED" % failed))
     return 1 if failed else 0

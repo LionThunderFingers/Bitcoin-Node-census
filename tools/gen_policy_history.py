@@ -2,13 +2,26 @@
 """Build the exclusive-bucket policy-adoption time series from census.jsonl.
 
 One point per parsable sample, oldest first:
-  {ts, b2b_reachable, buckets: {"pre": int, "<policy id>": int, ...}}
+  {ts, b2b_reachable, buckets: {"pre": int, "<policy id>": int, ...},
+   basis, [buckets_recent, total_recent]}
 Thinned past 90 days back: full resolution inside that window, then the last point of each
 UTC day. The page fetches this file in full on every load, so it cannot grow for ever. See
 decimate().
 Each reachable post-fork node is counted in exactly one bucket: the newest policy its
 software enforces, else "pre". Counts are raw; the page divides by b2b_reachable. Buckets
 always carry "pre" plus every policy id, zero-filled, so a reader can tell zero from absent.
+
+`buckets` is and stays the RATED-GOOD view: the versions map, summing to b2b_reachable,
+which excludes pruned nodes. Every other panel on the page now counts the wider
+recently-polled population, so the same buckets over THAT population are published
+alongside, additively, as `buckets_recent` summing to `total_recent` -- present only for
+samples that carry a usable versions_storage. `basis` names the newer of the two a reader
+can use, "storage" or "versions", exactly as nodes_peak_basis does in releases.json.
+
+`buckets` was not simply switched over because other sites read this file: the rated-good
+set excludes pruned nodes, so a release's share steps at the sample where the seed first
+published versions_storage, and that step is a change of measurement rather than of
+adoption. Publishing both lets the page draw the newer basis and mark the step.
 
 Run: `python3 gen_policy_history.py CENSUS_JSONL POLICIES_JSON` writes the JSON array to
 stdout. Test: `python3 gen_policy_history.py --self-test`.
@@ -17,10 +30,12 @@ import json
 import sys
 
 try:
-    from policy_model import load_known_tags, parse_policies, policy_bucket
+    from policy_model import (load_known_tags, merge_versions_storage, parse_policies,
+                              policy_bucket, storage_total)
 except ImportError:
     sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
-    from policy_model import load_known_tags, parse_policies, policy_bucket
+    from policy_model import (load_known_tags, merge_versions_storage, parse_policies,
+                              policy_bucket, storage_total)
 
 
 def _as_int(v):
@@ -63,6 +78,41 @@ def decimate(points):
     return kept + recent
 
 
+def _storage_buckets(rec, ids, policies, tags):
+    """(buckets, total) over the recently-polled population from versions_storage, or None
+    when this sample carries no usable one.
+
+    Validated the same way gen_releases._storage_counts validates it: where the sample also
+    publishes the storage_* aggregates or b2b_polled_recently, the per-user-agent split must
+    agree with them. A sample whose split does not add up is dropped from the newer basis
+    rather than published as a share nobody can reconcile against the headline count -- and
+    the point itself survives, on `buckets`, so the series keeps no hole.
+    """
+    raw = rec.get("versions_storage")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    merged = merge_versions_storage(raw)
+    if not merged:
+        return None
+    for field, key in (("storage_archival", "archival"), ("storage_pruned", "pruned"),
+                       ("storage_other", "other")):
+        if field in rec and sum(b[key] for b in merged.values()) != _as_int(rec.get(field)):
+            return None
+    buckets = {k: 0 for k in ids}
+    total = 0
+    for ua, split in merged.items():
+        n = storage_total(split)
+        if n <= 0:
+            continue
+        buckets[policy_bucket(str(ua), policies, tags)] += n
+        total += n
+    if total <= 0:
+        return None
+    if "b2b_polled_recently" in rec and total != _as_int(rec.get("b2b_polled_recently")):
+        return None
+    return buckets, total
+
+
 def build_policy_history(lines, policies, tags=None):
     """`tags` is the set of real Knots release tags every bucket is scored against (see
     policy_model.load_known_tags): an official-SHAPED user agent for a version Knots never
@@ -98,7 +148,18 @@ def build_policy_history(lines, policies, tags=None):
             total += n
         if total != reach:
             continue
-        out.append({"ts": ts, "b2b_reachable": reach, "buckets": buckets})
+        point = {"ts": ts, "b2b_reachable": reach, "buckets": buckets}
+        # Additive. The rated-good buckets above are unchanged; this is the same grouping
+        # over the recently-polled population, where the sample publishes enough to compute
+        # it. `basis` is always present so a reader never has to infer it from a key's
+        # absence.
+        got = _storage_buckets(rec, ids, policies, tags)
+        if got is not None:
+            point["buckets_recent"], point["total_recent"] = got
+            point["basis"] = "storage"
+        else:
+            point["basis"] = "versions"
+        out.append(point)
     out.sort(key=lambda p: p["ts"])
     return decimate(out)
 
@@ -159,6 +220,77 @@ def _run_self_test():
     check("unreleased version not in a tier", fp["buckets"]["m180"], 0)
     check("the real release still counts", fp["buckets"]["m45"], 1)
     check("buckets still sum to reachable", sum(fp["buckets"].values()), 3)
+
+    # Every point says which basis it carries, and a sample with no versions_storage says
+    # "versions" rather than leaving the reader to infer it from a missing key.
+    check("basis on every point", [p["basis"] for p in pts], ["versions"] * 3)
+    check("no buckets_recent without versions_storage",
+          any("buckets_recent" in p for p in pts), False)
+
+    # --- the recently-polled basis, published alongside -----------------------------
+    # Same releases, now with the per-version storage split. The storage population includes
+    # pruned nodes, so its total is larger than b2b_reachable and the shares differ: that is
+    # the step the basis field exists to let the page mark.
+    VS = [
+        # 5 rated good (3 m45 + 2 m180); 8 polled recently (4 m45 + 4 m180)
+        '{"ts":10000,"b2b_reachable":5,"b2b_polled_recently":8,'
+        '"storage_archival":5,"storage_pruned":3,"storage_other":0,'
+        '"versions":{"/Satoshi:29.4.2/Knots:20260508/":3,'
+        '"/Satoshi:29.5.0/Knots:20270101/":2},'
+        '"versions_storage":{"/Satoshi:29.4.2/Knots:20260508/":'
+        '{"archival":3,"pruned":1,"other":0},'
+        '"/Satoshi:29.5.0/Knots:20270101/":{"archival":2,"pruned":2,"other":0}}}',
+        # BROKEN split: storage_pruned says 3, the per-UA split says 1. The point survives on
+        # the rated-good buckets; only the newer basis is withheld.
+        '{"ts":11000,"b2b_reachable":2,"b2b_polled_recently":3,'
+        '"storage_archival":2,"storage_pruned":3,"storage_other":0,'
+        '"versions":{"/Satoshi:29.4.2/Knots:20260508/":2},'
+        '"versions_storage":{"/Satoshi:29.4.2/Knots:20260508/":'
+        '{"archival":2,"pruned":1,"other":0}}}',
+        # Split that does not match b2b_polled_recently: same treatment.
+        '{"ts":12000,"b2b_reachable":2,"b2b_polled_recently":99,'
+        '"versions":{"/Satoshi:29.4.2/Knots:20260508/":2},'
+        '"versions_storage":{"/Satoshi:29.4.2/Knots:20260508/":'
+        '{"archival":2,"pruned":1,"other":0}}}',
+        # An unverified official-shaped build falls to "pre" on the newer basis too.
+        '{"ts":13000,"b2b_reachable":1,"b2b_polled_recently":2,'
+        '"versions":{"/Satoshi:29.4.2/Knots:20260508/":1},'
+        '"versions_storage":{"/Satoshi:29.4.2/Knots:20260508/":'
+        '{"archival":1,"pruned":0,"other":0},'
+        '"/Satoshi:29.9.9/Knots:20270101/":{"archival":0,"pruned":1,"other":0}}}',
+    ]
+    sp = build_policy_history(VS, POL, TAGS)
+    check("storage fixture point count", len(sp), 4)
+    check("basis per point", [p["basis"] for p in sp],
+          ["storage", "versions", "versions", "storage"])
+    check("rated-good buckets are untouched by the new basis",
+          [p["buckets"] for p in sp],
+          [{"pre": 0, "m45": 3, "m180": 2}, {"pre": 0, "m45": 2, "m180": 0},
+           {"pre": 0, "m45": 2, "m180": 0}, {"pre": 0, "m45": 1, "m180": 0}])
+    check("buckets_recent only where the split validates",
+          [("buckets_recent" in p) for p in sp], [True, False, False, True])
+    check("S1 buckets_recent", sp[0]["buckets_recent"], {"pre": 0, "m45": 4, "m180": 4})
+    check("S1 total_recent", sp[0]["total_recent"], 8)
+    check("buckets_recent sums to total_recent",
+          all(sum(p["buckets_recent"].values()) == p["total_recent"]
+              for p in sp if "buckets_recent" in p), True)
+    check("total_recent equals the published b2b_polled_recently",
+          [p["total_recent"] for p in sp if "total_recent" in p], [8, 2])
+    check("total_recent >= b2b_reachable (pruned nodes are extra)",
+          all(p["total_recent"] >= p["b2b_reachable"]
+              for p in sp if "total_recent" in p), True)
+    check("buckets still sums to b2b_reachable everywhere",
+          all(sum(p["buckets"].values()) == p["b2b_reachable"] for p in sp), True)
+    check("the unreleased version is 'pre' on the new basis too",
+          sp[3]["buckets_recent"], {"pre": 1, "m45": 1, "m180": 0})
+    check("the two bases really do differ",
+          sp[0]["buckets"] != sp[0]["buckets_recent"], True)
+    # A sample with no versions_storage at all: no key, basis "versions", nothing else moves.
+    nov = build_policy_history([VS[0].replace('"versions_storage"', '"ignored_storage"')],
+                               POL, TAGS)[0]
+    check("no versions_storage -> versions basis", nov["basis"], "versions")
+    check("no versions_storage -> no buckets_recent", "buckets_recent" in nov, False)
+    check("no versions_storage -> buckets unchanged", nov["buckets"], sp[0]["buckets"])
 
     # --- decimation ---------------------------------------------------------------
     # Hourly points over 120 days, ending on an exact UTC midnight boundary + 23h so the
