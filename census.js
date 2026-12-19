@@ -163,16 +163,15 @@ function checkStaleness(ts) {
     " ago. The census normally updates hourly, so publishing may be delayed.");
 }
 
-// ---- the four headline tiles ----
+// ---- the headline tiles ----
 // There were five, and they double-counted. The headline printed b2b_polled_recently and a
 // "BLAKE2b addresses answered recently" tile printed the same number again; "nodes crawled
 // overall" printed `total`, which is every address the crawler has ever been handed, about
-// 137,000 of which have never answered once, presented as a measurement of the network; and
-// "BLAKE2b nodes ever seen" was a historical total sitting among figures about now (it is in
-// the About section instead).
+// 137,000 of which have never answered once, presented as a measurement of the network.
 //
-// Now: the count answering, how much of it enforces the rule, the tip, and what share of
-// everything answering the crawler is on this chain.
+// Now: the count answering, the running total ever seen (labelled as one), how much of the
+// count enforces the rule, the tip, and what share of everything answering the crawler is
+// on this chain.
 //
 // Every tile degrades on its own. A sample missing a field prints an em-dash or hides the
 // tile; none of them can print NaN, because every value goes through numOr/fmtOr/pctStr.
@@ -304,15 +303,20 @@ function renderTiles(d) {
     "counted once per address — and a crawler only sees nodes that accept incoming " +
     "connections, so every figure here is a lower bound measured by one crawler.";
 
-  // "Ever seen" kept, as history rather than as a headline figure.
+  // Ever seen. A running total that only grows, so its label says so: it must not be read
+  // as a second, larger answer to "how many nodes are there now". The start date in
+  // index.html is the first sample of the current crawler; change it if that is ever
+  // restarted empty.
   const ever = numOr(d.b2b, null), everAll = numOr(d.total, null);
-  const li = $("aboutEverSeen");
-  if (li) {
-    li.textContent = ever === null ? "" :
-      "The crawler remembers " + fmt(ever) + " BLAKE2b addresses it has completed a handshake " +
-      "with at some point" + (everAll === null ? "" : ", out of " + fmt(everAll) +
-        " addresses of either chain it has ever tried") + ". That is a running total, not a " +
-      "count of nodes online, so it is not among the figures at the top of the page.";
+  $("figEverCard").hidden = ever === null;
+  if (ever !== null) {
+    $("figEver").textContent = fmt(ever);
+    $("figEverWhat").textContent =
+      "Every BLAKE2b address this crawler has completed a handshake with at least once, " +
+      "including those that have since gone offline" + (everAll === null ? "" : ", out of " +
+        fmt(everAll) + " addresses of either chain it has ever tried") + ". It counts " +
+      "addresses, not machines: a node that changes IP address is counted again each time, " +
+      "so this is higher than the number of separate nodes that have been reachable.";
   }
 }
 

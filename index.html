@@ -268,7 +268,7 @@ td.pace{font-size:12.5px;color:var(--text-2)}
 .donate-strip button:hover{opacity:.9}
 .donate-strip button.done{background:var(--ok)}
 @media (max-width:520px){ .donate-strip .ds-text{flex-basis:100%} }
-@media (max-width:520px){ .fig{padding:14px} }
+@media (max-width:520px){ .fig{padding:14px} .fig:last-child{grid-column:1/-1} }
 /* ---- software-share pie ---- */
 .vp-body{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px 32px;align-items:center}
 /* The box is sized before data.json lands, so drawing the pie never moves the page. */
@@ -329,6 +329,12 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       <details class="dt"><summary>what is this?</summary>
         <div class="note" id="figUpWhat"></div>
       </details></div>
+    <div class="fig" id="figEverCard" hidden><div class="v num" id="figEver"></div>
+      <div class="k">BLAKE2b nodes ever seen</div>
+      <div class="note">running total since 27 Sept 2026, not a count of nodes online</div>
+      <details class="dt"><summary>what is this?</summary>
+        <div class="note" id="figEverWhat"></div>
+      </details></div>
     <div class="fig" id="figReadyCard"><div class="v num" id="figReady"></div>
       <div class="k" id="figReadyK">on a release enforcing the rule</div>
       <div class="note" id="figReadyNote"></div></div>
@@ -382,7 +388,7 @@ td.pace{font-size:12.5px;color:var(--text-2)}
         </div>
       </div>
       <!-- Two tiles, not three. The readiness percentage used to sit here as well, but it is
-           headline tile 2 and this is the section directly below it: the same number, the
+           a headline tile and this is the section directly below it: the same number, the
            same population and the same rule, printed twice on one screen.
            The separate "BLAKE2b nodes not on a release enforcing ..." block is gone too: it
            was a third panel restating 1,458 - 1,271 under its own heading. Both are covered
@@ -747,7 +753,6 @@ td.pace{font-size:12.5px;color:var(--text-2)}
                 protocol version, reported block height and a sustained uptime history. Because it
                 requires <code>NODE_NETWORK</code>, it excludes every pruned node, which is why the
                 page stopped using it.</li>
-            <li id="aboutEverSeen"></li>
             <li>Regenerated hourly. The timestamp above is when the figures were taken, not when
                 you opened the page.</li>
           </ul>
