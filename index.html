@@ -405,6 +405,39 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       <p class="cap" id="pcCap"></p>
     </section>
 
+    <section id="spamShareSection" class="span2" hidden>
+      <div class="sec-head">
+        <h2>Spam share and node versions</h2>
+        <details class="dt"><summary>what is this?</summary>
+          <p>Two separate measurements on one time axis, whole UTC days. Top: the share of each
+             day&rsquo;s block weight that cesspool.lol grades as spam (its &ldquo;sewage
+             share&rdquo;), weighted by block weight, with each era&rsquo;s average as a
+             horizontal line. Bottom: the software versions of this census&rsquo;s nodes.
+             Dashed lines mark the day a final Knots release was first seen by the
+             census. Eras start on those days. The two are not linked by this page.</p>
+        </details>
+      </div>
+      <p class="ss-now" id="ssNow"></p>
+      <ul class="ss-legend" id="ssLegend" aria-label="Legend"></ul>
+      <div class="ss-box" id="ssHost" tabindex="0" role="group"
+           aria-label="Spam share and node versions chart. Use the left and right arrow keys to move between days."></div>
+      <div class="ss-readout" id="ssReadout" aria-live="polite"></div>
+      <p class="ss-hint" id="ssHint"></p>
+      <div class="ss-eras" id="ssEras">
+        <h3>Era averages</h3>
+        <div class="scroll"><table>
+          <thead><tr><th>Era</th><th class="n">Weighted %</th><th class="n">Per-block mean %</th><th class="n">Blocks</th><th>Bars</th></tr></thead>
+          <tbody id="ssEraBody"></tbody>
+        </table></div>
+        <p class="cap">Eras start on the whole UTC day a final version was first seen by the census.
+           Weighted = sum(sewage share x block weight) / sum(block weight). Per-block mean = plain
+           average of each block&rsquo;s share. Bars: dark = weighted, light = per-block mean,
+           scale 0 to 100%.</p>
+      </div>
+      <p class="notes">Spam is cesspool.lol's sewage share of block weight, with the whole history graded by one ruleset (the grader version shown above). Versions are what nodes reported to this census. Miners on this chain build blocks with DATUM, so their own nodes choose the transactions. The drops line up with new releases spreading, but these versions are all reachable nodes, not just miners' nodes, so this is evidence, not proof.</p>
+      <p class="ss-credit">Block grading data: <a href="https://cesspool.lol/" rel="noopener noreferrer">cesspool.lol</a>. Node versions: this census.</p>
+    </section>
+
     <!-- Software share and "Software in use" were two sections saying the same thing in two
          shapes. They are one section now, pie on top. The old id is kept as an anchor
          because external links may point at it. -->
@@ -464,21 +497,6 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       </details>
     </section>
 
-    <section id="nodesChartSection" class="span2" hidden>
-      <div class="sec-head">
-        <h2>Nodes over time</h2>
-        <details class="dt"><summary>what is this?</summary>
-          <p>How many BLAKE2b nodes answered the crawler at each hourly sample. This is the
-             same count as the headline figure, drawn as a series: addresses that completed a
-             handshake inside the crawler&rsquo;s freshness window, archival and pruned
-             together.</p>
-        </details>
-      </div>
-      <div class="pc-legend" id="ncLegend"></div>
-      <div class="chart-host" id="ncHost"></div>
-      <p class="cap" id="ncCap"></p>
-    </section>
-
     <section id="switchedSection" class="span2" hidden>
       <div class="sec-head">
         <h2>Switched from SHA256 to BLAKE2b</h2>
@@ -504,6 +522,21 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       <div class="pc-legend" id="swLegend" style="margin-top:18px"></div>
       <div class="chart-host" id="swHost"></div>
       <p class="cap" id="swCap"></p>
+    </section>
+
+    <section id="nodesChartSection" class="span2" hidden>
+      <div class="sec-head">
+        <h2>Nodes over time</h2>
+        <details class="dt"><summary>what is this?</summary>
+          <p>How many BLAKE2b nodes answered the crawler at each hourly sample. This is the
+             same count as the headline figure, drawn as a series: addresses that completed a
+             handshake inside the crawler&rsquo;s freshness window, archival and pruned
+             together.</p>
+        </details>
+      </div>
+      <div class="pc-legend" id="ncLegend"></div>
+      <div class="chart-host" id="ncHost"></div>
+      <p class="cap" id="ncCap"></p>
     </section>
 
     <section id="upgradeSection" class="span2" hidden>
@@ -614,39 +647,6 @@ td.pace{font-size:12.5px;color:var(--text-2)}
       </div>
       <div class="bars" id="reliabilityBars"></div>
       <p class="cap" id="reliabilityNote"></p>
-    </section>
-
-    <section id="spamShareSection" class="span2" hidden>
-      <div class="sec-head">
-        <h2>Spam share and node versions</h2>
-        <details class="dt"><summary>what is this?</summary>
-          <p>Two separate measurements on one time axis, whole UTC days. Top: the share of each
-             day&rsquo;s block weight that cesspool.lol grades as spam (its &ldquo;sewage
-             share&rdquo;), weighted by block weight, with each era&rsquo;s average as a
-             horizontal line. Bottom: the software versions of this census&rsquo;s nodes.
-             Dashed lines mark the day a final Knots release was first seen by the
-             census. Eras start on those days. The two are not linked by this page.</p>
-        </details>
-      </div>
-      <p class="ss-now" id="ssNow"></p>
-      <ul class="ss-legend" id="ssLegend" aria-label="Legend"></ul>
-      <div class="ss-box" id="ssHost" tabindex="0" role="group"
-           aria-label="Spam share and node versions chart. Use the left and right arrow keys to move between days."></div>
-      <div class="ss-readout" id="ssReadout" aria-live="polite"></div>
-      <p class="ss-hint" id="ssHint"></p>
-      <div class="ss-eras" id="ssEras">
-        <h3>Era averages</h3>
-        <div class="scroll"><table>
-          <thead><tr><th>Era</th><th class="n">Weighted %</th><th class="n">Per-block mean %</th><th class="n">Blocks</th><th>Bars</th></tr></thead>
-          <tbody id="ssEraBody"></tbody>
-        </table></div>
-        <p class="cap">Eras start on the whole UTC day a final version was first seen by the census.
-           Weighted = sum(sewage share x block weight) / sum(block weight). Per-block mean = plain
-           average of each block&rsquo;s share. Bars: dark = weighted, light = per-block mean,
-           scale 0 to 100%.</p>
-      </div>
-      <p class="notes">Spam is cesspool.lol's sewage share of block weight, with the whole history graded by one ruleset (the grader version shown above). Versions are what nodes reported to this census. Miners on this chain build blocks with DATUM, so their own nodes choose the transactions. The drops line up with new releases spreading, but these versions are all reachable nodes, not just miners' nodes, so this is evidence, not proof.</p>
-      <p class="ss-credit">Block grading data: <a href="https://cesspool.lol/" rel="noopener noreferrer">cesspool.lol</a>. Node versions: this census.</p>
     </section>
 
     <section id="stableSection" class="span2">

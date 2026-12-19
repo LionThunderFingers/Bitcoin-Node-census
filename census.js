@@ -1437,14 +1437,8 @@ function drawPolicyChart() {
     }
     legend.push({ id, col, pct: shareAt(last, id) });
   });
-  // The sample where the denominator widened from the rated-good set to the nodes answering
-  // now. Same dashing as a release marker, because it is the same kind of annotation: an
-  // event on the time axis that explains a step in the lines.
-  const sw = POLICY_SERIES.switchTs;
-  if (sw && sw > t0 && sw <= t1) {
-    markers += '<line class="ch-mark" x1="' + n1(X(sw)) + '" y1="' + padT + '" x2="' +
-      n1(X(sw)) + '" y2="' + n1(padT + ph) + '"/>';
-  }
+  // The sample where the denominator widened to the nodes answering now gets no line here: two
+  // days after a release marker, it read as another release. The caption states it instead.
 
   const aria = "Multi-line chart: BLAKE2b nodes grouped by the newest policy their " +
     "software enforces, each a percentage of the total, over time, the groups summing to 100.";
@@ -1471,7 +1465,7 @@ function drawPolicyChart() {
     "policy's release." +
     basisNote(POLICY_SERIES.basis,
               "the seeder's rated-good set",
-              "every node answering");
+              "every node answering", "sample", false);
 }
 
 // ---- spam share and node versions (spam-share.json) ----
@@ -2255,11 +2249,13 @@ function basisPick(choice, p, newer, older) {
 // Y", so neither may trail a relative clause. The reason the two populations differ is
 // spelled out once, in the sentence that only appears while the chart is still on the
 // older one.
-function basisNote(choice, older, newer, unit) {
+// `marked` is false for a chart that states the switch here but draws no line for it.
+function basisNote(choice, older, newer, unit, marked = true) {
   const u = unit || "sample";
   if (choice.useNew) {
     return choice.switchTs === null ? "" :
-      " The dashed line is " + utcLabel(choice.switchTs) + ", where this switches from " +
+      (marked ? " The dashed line is " + utcLabel(choice.switchTs) + ", where this switches from "
+              : " At " + utcLabel(choice.switchTs) + " this switches from ") +
       older + " to " + newer + ": pruned nodes enter the count there, so a value can step " +
       "at that point. That is a change of measurement, not of the network.";
   }
