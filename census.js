@@ -342,6 +342,7 @@ function render(d) {
   // The history charts carry a network-mix panel inside the networks section, which
   // renderNetworks has just rebuilt, so redraw them if their fetch landed first.
   if (HISTORY) drawHistoryCharts();
+  if (REJECTED) paintRejected();            // this file names the rule in force
 }
 
 // ---- which population a figure is counted over ----
@@ -2455,6 +2456,189 @@ function drawSwitchedChart() {
              "and from BLAKE2b to SHA256, by day." });
 }
 
+// ---- rejected-blocks.json: blocks that nodes enforcing the rules turned away ----
+let REJECTED = null;         // validated rejected-blocks.json, or null
+const RB_OTHERS = ["var(--text-3)", "var(--vp-1)", "var(--warn)", "var(--signal)"];
+
+// Bad rows are dropped. With no usable block, reason or "checked at", the panel stays hidden: this
+// file is edited by hand, so an empty list is far more likely a slip than a real zero.
+function renderRejected(raw) {
+  const whole = v => { const n = numOr(v, null); return Number.isInteger(n) && n >= 0 ? n : null; };
+  // Unix seconds only: this also refuses milliseconds and anything Date cannot represent.
+  const time = v => { const n = whole(v); return n !== null && n > 1.2e9 && n < 4.1e9 ? n : null; };
+  const text = v => typeof v === "string" ? v.trim() : "";
+  const d = obj(raw) || {}, reasons = obj(d.reasons) || {};
+  const s = { checked: time(d.checked_ts), height: whole(d.checked_height),
+              since: whole(d.since_height), reasons: new Map(), blocks: [], marks: [] };
+  for (const [id, r] of Object.entries(reasons)) {
+    const label = text(obj(r) && r.label);
+    if (label) s.reasons.set(id, { label, text: text(r.text) || label });
+  }
+  const seen = new Set();
+  for (const b of Array.isArray(d.blocks) ? d.blocks : []) {
+    if (!obj(b) || typeof b.hash !== "string" || !/^[0-9a-f]{64}$/i.test(b.hash)) continue;
+    const row = { height: whole(b.height), hash: b.hash.toLowerCase(), ts: time(b.ts),
+                  sats: whole(b.reward_sats), reason: s.reasons.has(b.reason) ? b.reason : null };
+    if (row.height === null || row.ts === null || row.sats === null || seen.has(row.hash)) continue;
+    seen.add(row.hash);
+    s.blocks.push(row);
+  }
+  s.blocks.sort((a, b) => b.ts - a.ts);      // newest first
+  for (const m of Array.isArray(d.marks) ? d.marks : []) {
+    const ts = time(obj(m) && m.ts), label = text(obj(m) && m.label);
+    if (ts !== null && label) s.marks.push({ ts, label });
+  }
+  s.marks.sort((a, b) => a.ts - b.ts);
+  const ok = s.blocks.length && s.reasons.size && s.checked !== null && s.height !== null && s.since !== null;
+  REJECTED = ok ? s : null;
+  $("rejectedSection").hidden = !ok;
+  if (ok) paintRejected();
+}
+
+// null is a reason the file does not describe: still counted, under a neutral name.
+const rbReason = id => REJECTED.reasons.get(id) || { label: "another rule", text: "broke another rule" };
+
+// The rule in force comes from data.json, which can land after this file, so render() calls
+// this again. Until then, or for a rule the file does not know, the newest maturity reason.
+function rbCurrent() {
+  const id = obj(DATA && DATA.policy) && DATA.policy.id;
+  if (REJECTED.reasons.has(id)) return id;
+  const b = REJECTED.blocks.find(x => /^maturity/.test(x.reason)) || REJECTED.blocks[0];
+  return b.reason;
+}
+
+// [{id, label, n, color}]: the current rule first, then the rest by count.
+function rbGroups() {
+  const cur = rbCurrent(), n = new Map([[cur, 0]]);
+  for (const b of REJECTED.blocks) n.set(b.reason, (n.get(b.reason) || 0) + 1);
+  const rest = [...n.keys()].filter(id => id !== cur).sort((a, b) => n.get(b) - n.get(a));
+  return [cur, ...rest].map((id, i) => ({ id, label: rbReason(id).label, n: n.get(id),
+    color: i === 0 ? "var(--crit)" : RB_OTHERS[(i - 1) % RB_OTHERS.length] }));
+}
+
+function paintRejected() {
+  const { blocks, checked, height, since } = REJECTED;
+  const cur = rbCurrent(), rule = rbReason(cur).label;
+  const mine = blocks.filter(b => b.reason === cur), rest = blocks.filter(b => b.reason !== cur);
+  $("rbCur").textContent = fmt(mine.length);
+  $("rbCurK").textContent = (mine.length === 1 ? "block" : "blocks") +
+    " rejected for breaking " + (cur === null ? rule : "the " + rule + " rule");
+  $("rbCurNote").textContent = mine.length ? "last one " + utcLabel(mine[0].ts) : "none seen";
+  $("rbXbt").textContent = (mine.reduce((t, b) => t + b.sats, 0) / 1e8).toFixed(2);
+  $("rbAll").textContent = fmt(blocks.length);
+  $("rbAllK").textContent = (blocks.length === 1 ? "block" : "blocks") +
+    " rejected for any reason since block " + fmt(since);
+  $("rbAllNote").textContent = rbGroups().filter(g => g.n).sort((a, b) => b.n - a.n)
+    .map(g => fmt(g.n) + " for " + g.label).join(" \u00b7 ");
+
+  const row = b => { const d = new Date(b.ts * 1000); return el("tr", null,
+    el("td", { class: "num" }, el("a", { href: "https://mempool.kilombino.com/block/" + b.hash,
+      rel: "noopener noreferrer", style: "color:var(--signal)" }, fmt(b.height))),
+    el("td", { class: "num", style: "white-space:nowrap" }, dayLabel(d) + " " + timeLabel(d)),
+    el("td", { style: "min-width:24ch" }, rbReason(b.reason).text),
+    el("td", { class: "n" }, (b.sats / 1e8).toFixed(4))); };
+  $("rbCurWrap").hidden = !mine.length;
+  $("rbCurRows").replaceChildren(...mine.map(row));
+  $("rbOldWrap").hidden = !rest.length;
+  $("rbOldSummary").textContent = fmt(rest.length) +
+    (rest.length === 1 ? " block" : " blocks") + " rejected for other reasons";
+  $("rbOldRows").replaceChildren(...rest.map(row));
+
+  // The oldest enforcing release comes from policies.json; without it, no version is named.
+  const min = /^\d+\.\d+(\.\d+)?$/.test(POLICY_MIN[cur] || "") ? POLICY_MIN[cur] : "";
+  $("rbCap").textContent = "At least this many: a node only records the rejected blocks that " +
+    "reach it, so the real number can be higher. Last checked at " + utcLabel(checked) +
+    ", block " + fmt(height) + ". This panel is updated by hand, not hourly like most of " +
+    "the page." + (cur === null ? "" : (min ? " Releases older than " + min :
+    " Older releases") + " do not enforce the " + rule +
+    " rule, so miners still on one should upgrade.");
+  drawRejectedChart();
+}
+
+// Stacked bars, one per UTC day, to drawLineChart's recipe. The marks are numbered on the chart
+// and named under it: the first sits on the left edge, where a name would not fit.
+function drawRejectedChart() {
+  const host = $("rbHost"), { blocks, marks, checked } = REJECTED;
+  const old = host.querySelector("svg"); if (old) old.remove();
+  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
+  const H = W < 430 ? 200 : W < 640 ? 225 : 250;
+  const padL = 36, padR = W < 430 ? 16 : 24, padT = 24, padB = 34;
+  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
+  const n1 = v => Math.round(v * 10) / 10;
+  const dayOf = ts => Math.floor(ts / 86400), dateOf = day => new Date(day * 864e5);
+  const times = [...blocks, ...marks].map(x => x.ts);
+  const d0 = dayOf(Math.min(...times)), n = dayOf(Math.max(checked, ...times)) - d0 + 1;
+  const X = ts => padL + (ts / 86400 - d0) / n * pw;
+  const groups = rbGroups(), perDay = new Map();
+  for (const b of blocks) {
+    const k = dayOf(b.ts);
+    if (!perDay.has(k)) perDay.set(k, new Map());
+    perDay.get(k).set(b.reason, (perDay.get(k).get(b.reason) || 0) + 1);
+  }
+  // Whole-number gridlines, as in drawSwitchedChart.
+  const hi = Math.max(...[...perDay.values()].map(m => [...m.values()].reduce((a, b) => a + b, 0)));
+  const step = Math.ceil(chNiceMax(hi / 5));
+  const ticks = [0];
+  while (ticks[ticks.length - 1] < hi) ticks.push(ticks.length * step);
+  const Y = v => padT + (1 - v / ticks[ticks.length - 1]) * ph;
+
+  let grid = "";
+  for (const v of ticks) {
+    grid += '<line class="ch-grid" x1="' + padL + '" y1="' + n1(Y(v)) + '" x2="' + n1(padL + pw) +
+      '" y2="' + n1(Y(v)) + '"/><text class="ch-axis" x="' + (padL - 7) + '" y="' + n1(Y(v) + 3.5) +
+      '" text-anchor="end">' + fmt(v) + "</text>";
+  }
+  const spansYear = dateOf(d0).getUTCFullYear() !== dateOf(d0 + n - 1).getUTCFullYear();
+  const tickLabel = d => spansYear ? dayLabelFull(d) : dayLabel(d);
+  const nTicks = W < 420 ? 3 : W < 640 ? 4 : 6; const seen = new Set(); let xax = "";
+  for (let k = 0; k < nTicks; k++) {
+    const i = Math.round(k * (n - 1) / (nTicks - 1));
+    if (seen.has(i)) continue; seen.add(i);
+    const anchor = i === 0 ? "start" : i === n - 1 ? "end" : "middle";
+    const x = i === 0 ? padL : i === n - 1 ? padL + pw : padL + (i + 0.5) / n * pw;
+    xax += '<text class="ch-axis" x="' + n1(x) + '" y="' + (padT + ph + 15) +
+      '" text-anchor="' + anchor + '">' + esc(tickLabel(dateOf(d0 + i))) + "</text>";
+  }
+  // A number that would touch the one before it is moved right; its line stays on its time.
+  let rules = "", lastX = -Infinity;
+  marks.forEach((m, i) => {
+    const x = n1(X(m.ts)), tx = Math.max(x, lastX + 14);
+    lastX = tx;
+    rules += '<line class="ch-mark" x1="' + x + '" y1="' + (padT - 6) + '" x2="' + x + '" y2="' +
+      n1(padT + ph) + '"/><text class="ch-axis" x="' + n1(tx) + '" y="' + (padT - 10) +
+      '" text-anchor="middle" style="fill:var(--text);font-weight:600">' + (i + 1) + "</text>";
+  });
+  const slot = pw / n, bw = clamp(slot * 0.8, 1.5, 24);
+  let bars = "";
+  for (const [day, counts] of perDay) {
+    let base = 0;
+    for (const g of groups) {
+      const c = counts.get(g.id);
+      if (!c) continue;
+      const y = Y(base + c);
+      bars += '<rect x="' + n1(padL + (day - d0 + 0.5) * slot - bw / 2) + '" y="' + n1(y) +
+        '" width="' + n1(bw) + '" height="' + n1(Y(base) - y) + '" style="fill:' + g.color +
+        '"><title>' + esc(dayLabelFull(dateOf(day)) + ": " + fmt(c) + (c === 1 ? " block, " : " blocks, ") +
+        g.label) + "</title></rect>";
+      base += c;
+    }
+  }
+  const markText = m => m.label + ", " + dayLabel(new Date(m.ts * 1000));
+  const aria = "Stacked bar chart: rejected blocks per UTC day, " + dayLabelFull(dateOf(d0)) + " to " +
+    dayLabelFull(dateOf(d0 + n - 1)) + ". " + groups.map(g => fmt(g.n) + " for " + g.label).join(", ") +
+    "." + (marks.length ? " Marked: " + marks.map(markText).join("; ") + "." : "");
+  host.insertAdjacentHTML("afterbegin",
+    '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" role="img" ' +
+    'aria-label="' + esc(aria) + '">' + grid + xax + rules + bars + "</svg>");
+  $("rbLegend").replaceChildren(...groups.map(g => el("span", { class: "pc-leg" },
+    el("span", { class: "pc-sw", style: "background:" + g.color }),
+    el("span", null, g.label + " "),
+    el("span", { class: "pv" }, fmt(g.n)))));
+  $("rbMarks").replaceChildren(...marks.map((m, i) => el("span", { class: "pc-leg" },
+    el("span", { class: "pv" }, String(i + 1)),
+    el("span", null, markText(m)))));
+}
+
 // ---- Upgrade speed: how long each release took to reach a quarter, half, three quarters ----
 // Reads releases.json, which carries days_to_25 / _50 / _75 and the basis they were measured
 // over. Nothing is recomputed here; the page only decides which rows to show and how to word
@@ -2548,7 +2732,7 @@ function renderUpgrade() {
 let redrawPending = false;
 window.addEventListener("resize", () => {
   if (redrawPending) return;
-  if (!POLICY_SERIES && !SPAM_SERIES && !HISTORY && !SWITCHED) return;
+  if (!POLICY_SERIES && !SPAM_SERIES && !HISTORY && !SWITCHED && !REJECTED) return;
   redrawPending = true;
   requestAnimationFrame(() => {
     redrawPending = false;
@@ -2556,6 +2740,7 @@ window.addEventListener("resize", () => {
     if (SPAM_SERIES) drawSpamChart();
     if (HISTORY) drawHistoryCharts();
     if (SWITCHED) drawSwitchedChart();
+    if (REJECTED) drawRejectedChart();
   });
 });
 
@@ -2654,6 +2839,12 @@ fetch("switched-nodes.json?t=" + Date.now())
   .then(renderSwitched)
   .catch(() => { SWITCHED = null; $("switchedSection").hidden = true; });
 
+// rejected-blocks.json: optional, updated by hand. Missing or malformed leaves the panel hidden.
+fetch("rejected-blocks.json?t=" + Date.now())
+  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+  .then(renderRejected)
+  .catch(() => { REJECTED = null; $("rejectedSection").hidden = true; });
+
 // Donate: copy the address to the clipboard. Independent of every fetch above, so it works
 // even if the census file never loads. The address is read from the button's own data
 // attribute, so a copy never depends on how the <code> element happened to render. Covers
@@ -2729,6 +2920,7 @@ fetch("policies.json?t=" + Date.now())
         POLICY_MIN[p.id] = p.enforcing_min_version;
       }
       if (DATA) { renderActivation(); renderSoftware(); }
+      if (REJECTED) paintRejected();        // its caption names the oldest enforcing release
     }
   })
   .catch(() => {})

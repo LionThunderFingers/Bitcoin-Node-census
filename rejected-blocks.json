@@ -1,0 +1,277 @@
+{
+ "checked_ts": 1797741077,
+ "checked_height": 986836,
+ "since_height": 973440,
+ "source": "getchaintips on one node running the current rules; each block decoded by hand",
+ "reasons": {
+  "maturity45": {
+   "label": "45-day maturity",
+   "text": "spent a mining reward less than 45 days old"
+  },
+  "maturity180": {
+   "label": "180-day maturity",
+   "text": "spent a mining reward less than 180 days old"
+  },
+  "double-spend": {
+   "label": "double spend",
+   "text": "spent the same coin twice in one block"
+  }
+ },
+ "marks": [
+  {
+   "height": 973440,
+   "ts": 1790012993,
+   "label": "45-day rule starts"
+  },
+  {
+   "height": 979919,
+   "ts": 1793490540,
+   "label": "180-day rule starts"
+  },
+  {
+   "height": 986399,
+   "ts": 1797436653,
+   "label": "29.4.2 starts allowing early spends"
+  }
+ ],
+ "blocks": [
+  {
+   "height": 973543,
+   "hash": "000000000000000005362588a4c6d83fdc12fcf34a1f5c42fa8aaa4d9f8960a2",
+   "ts": 1790053395,
+   "reason": "maturity45",
+   "reward_sats": 312549520
+  },
+  {
+   "height": 973545,
+   "hash": "0000000000000000ef2e56ff06e9628370587997e1413058587c1cc0233066da",
+   "ts": 1790056068,
+   "reason": "maturity45",
+   "reward_sats": 312583046
+  },
+  {
+   "height": 973548,
+   "hash": "00000000000000006310d5dbe52792890de0413b995e19a536f764bd22baa02d",
+   "ts": 1790056973,
+   "reason": "maturity45",
+   "reward_sats": 312532874
+  },
+  {
+   "height": 973553,
+   "hash": "00000000000000002fce36f79f2a0421433e0ed344d87c4e7e54ce0e8b17eae7",
+   "ts": 1790057718,
+   "reason": "maturity45",
+   "reward_sats": 312564586
+  },
+  {
+   "height": 973563,
+   "hash": "000000000000000109ce33666074d99418ea585ed7af3d975f742967b93461dc",
+   "ts": 1790062085,
+   "reason": "maturity45",
+   "reward_sats": 312625356
+  },
+  {
+   "height": 973570,
+   "hash": "000000000000000001564d3349ed1ea0bbba74cacbb151f2d51f6367aec1bf16",
+   "ts": 1790064772,
+   "reason": "maturity45",
+   "reward_sats": 312580002
+  },
+  {
+   "height": 973598,
+   "hash": "0000000000000000348ce9e392f3290716c94e0c10fe5931a9a9b80387e696ae",
+   "ts": 1790076188,
+   "reason": "maturity45",
+   "reward_sats": 312637517
+  },
+  {
+   "height": 973615,
+   "hash": "00000000000000003c15033e27728d7a17ade9533ec4feb4164fe94f285ad3e8",
+   "ts": 1790082574,
+   "reason": "maturity45",
+   "reward_sats": 312676743
+  },
+  {
+   "height": 973666,
+   "hash": "000000000000000039e95a97cd3506b4865f25417956d6147d4aeb7d23b98637",
+   "ts": 1790101477,
+   "reason": "maturity45",
+   "reward_sats": 313059488
+  },
+  {
+   "height": 973739,
+   "hash": "0000000000000000e489347ed8ad85f0a374118b65a6f31d39e10a11ec040005",
+   "ts": 1790137598,
+   "reason": "maturity45",
+   "reward_sats": 312980517
+  },
+  {
+   "height": 973927,
+   "hash": "000000000000000059f68a7cd651d97b0bb27ad70880b17b3bf1c14035a862fc",
+   "ts": 1790249238,
+   "reason": "maturity45",
+   "reward_sats": 313065336
+  },
+  {
+   "height": 973935,
+   "hash": "0000000000000000b2c73390f31676ed7d478947b14d011cd72dfd2af829e2d2",
+   "ts": 1790253750,
+   "reason": "maturity45",
+   "reward_sats": 313365506
+  },
+  {
+   "height": 973956,
+   "hash": "0000000000000000d50fa0c0a592a0362894b3cdc03294bf9f17a9c9062ee632",
+   "ts": 1790262820,
+   "reason": "maturity45",
+   "reward_sats": 313031285
+  },
+  {
+   "height": 974076,
+   "hash": "0000000000000000cfadfdb47d6ae726ff429a64e20564670a731e76d43921fb",
+   "ts": 1790339128,
+   "reason": "maturity45",
+   "reward_sats": 313779592
+  },
+  {
+   "height": 974808,
+   "hash": "000000000000000083806620afd84e4068dfd1208426d153cead61e3a0e20d29",
+   "ts": 1790748926,
+   "reason": "maturity45",
+   "reward_sats": 312673818
+  },
+  {
+   "height": 974962,
+   "hash": "0000000000000000537f1239631baf340c104ee477b7ca3fdf1f3fbc3ee184eb",
+   "ts": 1790830517,
+   "reason": "maturity45",
+   "reward_sats": 312973038
+  },
+  {
+   "height": 975012,
+   "hash": "00000000000000007da15982b587dcd073ab8c5c97fb17a0dec225101c66792f",
+   "ts": 1790858210,
+   "reason": "maturity45",
+   "reward_sats": 314019388
+  },
+  {
+   "height": 975051,
+   "hash": "00000000000000003b73ef0ee9cfcee88c9ca18f45fcef28edd6ed7eea46a5cf",
+   "ts": 1790878877,
+   "reason": "maturity45",
+   "reward_sats": 313961172
+  },
+  {
+   "height": 975279,
+   "hash": "0000000000000000516911ded90241b1d708ef29c1d291d26b8325243dbe663b",
+   "ts": 1791005854,
+   "reason": "maturity45",
+   "reward_sats": 313747565
+  },
+  {
+   "height": 975344,
+   "hash": "000000000000000050232a61a65290167ce9f4293e619909135ac0a4afa2a78e",
+   "ts": 1791040564,
+   "reason": "maturity45",
+   "reward_sats": 313781658
+  },
+  {
+   "height": 975537,
+   "hash": "000000000000000020dcb13ce8649b8ca5c10cd5a4356fa1f6cb0399e76262e3",
+   "ts": 1791139066,
+   "reason": "maturity45",
+   "reward_sats": 313884952
+  },
+  {
+   "height": 975648,
+   "hash": "0000000000000000b05df411accedd79bc99201075ce4fdb59c3874c2c7770a6",
+   "ts": 1791189184,
+   "reason": "maturity45",
+   "reward_sats": 314116799
+  },
+  {
+   "height": 976326,
+   "hash": "000000000000000063300be5c316dc623e2d41e4015836e126861ae8277ec4d0",
+   "ts": 1791520935,
+   "reason": "maturity45",
+   "reward_sats": 313857308
+  },
+  {
+   "height": 976513,
+   "hash": "00000000000000007cb4c15bbeea0f9bc05e57de60b8c07b8469a3b2eab3ff77",
+   "ts": 1791618749,
+   "reason": "maturity45",
+   "reward_sats": 313857308
+  },
+  {
+   "height": 977676,
+   "hash": "000000000000000023fb4f45630e8b361e980d05ff266d517572a7740342fcf5",
+   "ts": 1792220910,
+   "reason": "maturity45",
+   "reward_sats": 312774501
+  },
+  {
+   "height": 977693,
+   "hash": "0000000000000000276d36444cf8511337b32362268dcf532aa4b230c7ccbb94",
+   "ts": 1792232901,
+   "reason": "maturity45",
+   "reward_sats": 312976260
+  },
+  {
+   "height": 978038,
+   "hash": "0000000000000000ad20a8c2442b3856b34155366a21b6ec7235693fb661e6e2",
+   "ts": 1792430417,
+   "reason": "maturity45",
+   "reward_sats": 315628885
+  },
+  {
+   "height": 978268,
+   "hash": "000000000000000046f5df7108078602f5c3f7630e0e6f6d55d879d2935a4471",
+   "ts": 1792556971,
+   "reason": "maturity45",
+   "reward_sats": 315232672
+  },
+  {
+   "height": 978271,
+   "hash": "0000000000000000292e7cc16c11cdc9bfc9adb86320709c39807ed4644dba28",
+   "ts": 1792559608,
+   "reason": "maturity45",
+   "reward_sats": 314850012
+  },
+  {
+   "height": 978279,
+   "hash": "00000000000000006c21975cd5c3e0d1f6055d9a88d6535a5f4fbd42bc1c95ab",
+   "ts": 1792565163,
+   "reason": "maturity45",
+   "reward_sats": 314877896
+  },
+  {
+   "height": 979508,
+   "hash": "00000000000000008e5d2b6c28ee68e09c20fc8bdfc47742c0b829b9bd4c55bd",
+   "ts": 1793237518,
+   "reason": "double-spend",
+   "reward_sats": 312726185
+  },
+  {
+   "height": 986708,
+   "hash": "000000000000000089c4341d902d7fa2995750257f89381c6311501b67c3feeb",
+   "ts": 1797652269,
+   "reason": "maturity180",
+   "reward_sats": 312815152
+  },
+  {
+   "height": 986807,
+   "hash": "0000000000000000958b37cb42f7a11a18076c1194b519974282fd4016b54c3b",
+   "ts": 1797718134,
+   "reason": "maturity180",
+   "reward_sats": 312609804
+  },
+  {
+   "height": 986811,
+   "hash": "0000000000000000a022d620a45e0d5fdfbe2215999c8a916444fb43dbd44f8c",
+   "ts": 1797721179,
+   "reason": "maturity180",
+   "reward_sats": 312609378
+  }
+ ]
+}

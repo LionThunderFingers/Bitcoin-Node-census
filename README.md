@@ -14,12 +14,13 @@ All files are in the root of `main` and can be fetched from either URL:
 | `policy-history.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/policy-history.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/policy-history.json |
 | `spam-share.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/spam-share.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/spam-share.json |
 | `switched-nodes.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/switched-nodes.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/switched-nodes.json |
+| `rejected-blocks.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/rejected-blocks.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/rejected-blocks.json |
 | `knots-releases.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/knots-releases.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/knots-releases.json |
 | `stable-nodes.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/stable-nodes.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/stable-nodes.json |
 | `seeds.txt` | https://lionthunderfingers.github.io/Bitcoin-Node-census/seeds.txt | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/seeds.txt |
 | `policies.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/policies.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/policies.json |
 
-**Update cadence.** A sample is taken once an hour and published a few minutes later (`tools/systemd/*.timer`). `switched-nodes.json` is recounted once a day. A commit is made only when the content changed, which in practice is every hour. Use `ts` inside the file for the time of the measurement; the commit time is only when it was pushed.
+**Update cadence.** A sample is taken once an hour and published a few minutes later (`tools/systemd/*.timer`). `switched-nodes.json` is recounted once a day. `rejected-blocks.json` is updated by hand, so it can be days old: use its `checked_ts`. A commit is made only when the content changed, which in practice is every hour. Use `ts` inside the file for the time of the measurement; the commit time is only when it was pushed.
 
 **Fetch example.**
 
@@ -225,6 +226,21 @@ These are addresses, not people. A node that changed address when it switched is
 | `back_and_forth` | int | Addresses that answered on both chains and are in none of the above. |
 | `first_seen_on` | object | `{blake2b, sha256}`: every address that has answered, by the chain of its first check. |
 | `series` | array | `{day, to_blake2b, to_sha256}` per day: running totals, each switch on the day it was first seen on the new chain. Rewritten daily, so recent days can still rise. |
+
+### rejected-blocks.json
+
+Blocks that a node enforcing the rules rejected. Updated by hand, not by the hourly job. The file may be absent.
+
+This is a minimum count: a node only records the rejected blocks that reach it, so the real number can be higher.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `checked_ts`, `checked_height` | int | When the node was last checked, and the block height at that time. |
+| `since_height` | int | First block height covered. |
+| `source` | string | How the blocks were found. |
+| `reasons` | object | `{id: {label, text}}`: why a block was rejected, as a short name and a phrase. A rule that is in `policies.json` uses the same `id`. New ids can be added. |
+| `marks` | array | `{height, ts, label}`: events drawn as dashed lines on the chart. |
+| `blocks` | array | `{height, hash, ts, reason, reward_sats}` per rejected block. `ts` is the time in the block header, `reason` a key of `reasons`, and `reward_sats` the reward and fees the miner would have had. |
 
 ### knots-releases.json
 
