@@ -123,6 +123,29 @@ clone of this repo, so a push here cannot change what runs on the host.
   - *Failures.* A missing day is skipped and counted in `days_missing`; so is a corrupt archive,
     until it is replaced. If the job fails, the last good result stays published and the panel
     shows its date. Check `journalctl -u seed-switched`.
+- `rejected-fetch.py` (separate, unprivileged, user `census-fetch`) finds the blocks nodes rejected
+  and the blocks that lost a race. `rejected-fetch.timer` runs it at :12 every hour; the publish
+  after it only validates and copies the result.
+  - *Source.* `/api/v1/chain-tips` of mempool.guide and mempool.kilombino.com. Nothing else they
+    say is trusted: block headers, blocks and spent transactions are fetched raw and must hash to
+    what was asked for. Only mempool.kilombino.com hands out raw rejected blocks, so while it is
+    down a new one is published with reason `unknown` at best, and looked at again later.
+  - *Trust.* Published if both sites call the hash invalid, or one does and we found the violation.
+    Never if a site that is up has it on its active chain. Everything else waits in `state.json` and
+    is logged. Of an invalid branch longer than one block, only blocks with a violation we found.
+  - *Files*, in `/var/lib/census-rejected`: `state.json` (nothing private) and
+    `rejected-blocks.json`. A damaged state is rebuilt from the last result; lost races are then
+    counted again from what the sites still list.
+  - *Limits.* Per run 1200 requests, 10 minutes, 8 new blocks and 40 new races; the rest waits for
+    the next run. An unexplained block is retried 6 times hourly, then daily, 30 times in all.
+  - *Failures.* With both sites down nothing changes, the exit code is 0 and the page warns once
+    `checked_ts` is over 6 hours old. A site whose tip has not moved for 6 hours is ignored. Check
+    `journalctl -u rejected-fetch`.
+  - *Editing by hand.* `seed-publish` merges the result into the published file: blocks, reason
+    texts and marks already there win, so an edit pushed to the repo stays. To remove a block, take
+    it out of the published file and out of `state.json` and `rejected-blocks.json` on the host.
+  - If the publish says "rejected-blocks.json generation failed", the reason is printed by
+    `rejected-fetch.py --check /var/lib/census-rejected/rejected-blocks.json /var/lib/census-site/rejected-blocks.json`.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
 - `seed-publish` turns the newest census line and the whole series into `data.json`, `history.json`,
   `policy-history.json`, `releases.json`, `spam-share.json`, `knots-releases.json`, `seeds.txt` and
@@ -155,7 +178,7 @@ install -m 0755 tools/seed-census         /usr/local/bin/seed-census
 install -m 0755 tools/seed-stable.py      /usr/local/bin/seed-stable
 install -m 0755 tools/seed-publish        /usr/local/bin/seed-publish
 install -d -m 0755 /usr/local/lib/census-tools
-install -m 0755 tools/policy_model.py tools/gen_releases.py tools/gen_policy_history.py tools/gen_spam_share.py tools/gen_switched_nodes.py /usr/local/lib/census-tools/
+install -m 0755 tools/policy_model.py tools/gen_releases.py tools/gen_policy_history.py tools/gen_spam_share.py tools/gen_switched_nodes.py tools/rejected-fetch.py /usr/local/lib/census-tools/
 # NOT optional: policy_model refuses to classify anything without a tag list, so a deploy
 # that forgets this file fails closed (the publish aborts) rather than trusting user agents.
 install -m 0644 tools/knots-tags.default.json /usr/local/lib/census-tools/
@@ -176,6 +199,22 @@ systemctl enable --now cesspool-fetch.timer
 ```
 
 Run the fetcher once and check its output before installing the new `seed-publish`; otherwise the first publish commits `days: []` to the public file.
+
+The rejected-blocks fetcher uses the same user. It must start from the published file, or it would
+have to work out every old block again:
+
+```
+install -m 0755 tools/rejected-fetch.py /usr/local/lib/census-tools/rejected-fetch.py
+cp tools/systemd/rejected-fetch.{service,timer} /etc/systemd/system/
+install -d -o census-fetch -g census-fetch -m 0755 /var/lib/census-rejected
+install -o census-fetch -g census-fetch -m 0644 /var/lib/census-site/rejected-blocks.json /var/lib/census-rejected/
+systemctl daemon-reload
+for i in 1 2 3 4 5; do systemctl start rejected-fetch; done   # each run dates 40 lost races
+journalctl -u rejected-fetch -n 20 --no-pager   # must end with "0 not dated yet"
+systemctl enable --now rejected-fetch.timer
+```
+
+Do this before installing the new `seed-publish`, so the first publish has every lost race.
 
 The Knots tag fetcher is installed the same way, under its own user:
 
@@ -280,6 +319,11 @@ changed a published field's meaning, which the downstream contract forbids.
 | `back_and_forth` | addresses that answered on both chains and are in neither of the above. |
 | `first_seen_on` | every address that ever answered, by the chain of its first check. |
 | `series` | one point per day: running totals of today's `count`, each switch on the day of its first check on the new chain. Rewritten daily, not a log of past publishes. |
+
+`rejected-blocks.json` (optional), from `rejected-fetch.py` via `seed-publish`. Was edited by hand
+until 2026-12-20. Added since: `races` (`since_height`, `count`, `waiting`, `series` of `{day, n}`),
+the reason id `unknown`, and blocks without `reward_sats` while the reward is not known. The full
+field list is in the main README.
 
 One behaviour change worth flagging to consumers, because it is a fix rather than an
 addition: `gen_spam_share.ua_group()` now tag-verifies **every** user agent, not only those

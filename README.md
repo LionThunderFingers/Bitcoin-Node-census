@@ -20,7 +20,7 @@ All files are in the root of `main` and can be fetched from either URL:
 | `seeds.txt` | https://lionthunderfingers.github.io/Bitcoin-Node-census/seeds.txt | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/seeds.txt |
 | `policies.json` | https://lionthunderfingers.github.io/Bitcoin-Node-census/policies.json | https://raw.githubusercontent.com/LionThunderFingers/Bitcoin-Node-census/main/policies.json |
 
-**Update cadence.** A sample is taken once an hour and published a few minutes later (`tools/systemd/*.timer`). `switched-nodes.json` is recounted once a day. `rejected-blocks.json` is updated by hand, so it can be days old: use its `checked_ts`. A commit is made only when the content changed, which in practice is every hour. Use `ts` inside the file for the time of the measurement; the commit time is only when it was pushed.
+**Update cadence.** A sample is taken once an hour and published a few minutes later (`tools/systemd/*.timer`). `switched-nodes.json` is recounted once a day. `rejected-blocks.json` is checked once an hour; if that check fails the old file stays, so use its `checked_ts`. A commit is made only when the content changed, which in practice is every hour. Use `ts` inside the file for the time of the measurement; the commit time is only when it was pushed.
 
 **Fetch example.**
 
@@ -229,18 +229,19 @@ These are addresses, not people. A node that changed address when it switched is
 
 ### rejected-blocks.json
 
-Blocks that a node enforcing the rules rejected. Updated by hand, not by the hourly job. The file may be absent.
+Blocks that nodes enforcing the rules rejected, and a count of blocks that lost a normal race. Checked hourly (`tools/rejected-fetch.py`); it was updated by hand until 2026-12-20. The file may be absent.
 
-This is a minimum count: a node only records the rejected blocks that reach it, so the real number can be higher.
+This is a minimum count: a node only records the rejected blocks that reach it, so the real number can be higher. Blocks are never removed, and only a block with reason `unknown` can change later.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `checked_ts`, `checked_height` | int | When the node was last checked, and the block height at that time. |
+| `checked_ts`, `checked_height` | int | When the list was last checked, and the block height at that time: the chain tip of an explorer that answered, the lower one if both did. They only move on when a check worked. |
 | `since_height` | int | First block height covered. |
 | `source` | string | How the blocks were found. |
-| `reasons` | object | `{id: {label, text}}`: why a block was rejected, as a short name and a phrase. A rule that is in `policies.json` uses the same `id`. New ids can be added. |
+| `reasons` | object | `{id: {label, text}}`: why a block was rejected, as a short name and a phrase. A rule that is in `policies.json` uses the same `id`. New ids can be added. `unknown` means the reason is not known yet; it is only listed once a block needed it. |
 | `marks` | array | `{height, ts, label}`: events drawn as dashed lines on the chart. |
-| `blocks` | array | `{height, hash, ts, reason, reward_sats}` per rejected block. `ts` is the time in the block header, `reason` a key of `reasons`, and `reward_sats` the reward and fees the miner would have had. |
+| `blocks` | array | `{height, hash, ts, reason, reward_sats}` per rejected block. `ts` is the time in the block header, `reason` a key of `reasons`, and `reward_sats` the reward and fees the miner would have had. **`reward_sats` is left out while the reward is not known**: do not read that as 0. |
+| `races` | object | Optional. Blocks that lost a race: two miners found a block at about the same time and only one could count. This is normal, not a rule break. `{since_height, count, waiting, series}`: `count` blocks from height `since_height` on, `series` as `{day, n}` per UTC day (block header time, days without one left out) adding up to `count`, and `waiting` blocks seen but not dated yet, not in `count`. Every block of a losing branch counts, once the chain is 6 blocks past it. Older ones may be missing, and nodes may never have checked these blocks fully, so do not read them as proven valid. |
 
 ### knots-releases.json
 
