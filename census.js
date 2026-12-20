@@ -2460,8 +2460,10 @@ function drawSwitchedChart() {
 let REJECTED = null;         // validated rejected-blocks.json, or null
 const RB_OTHERS = ["var(--text-3)", "var(--vp-1)", "var(--warn)", "var(--signal)"];
 
-// Bad rows are dropped. With no usable block, reason or "checked at", the panel stays hidden: this
-// file is edited by hand, so an empty list is far more likely a slip than a real zero.
+const RB_STALE = 6 * 3600;   // the file is checked hourly; older than this gets a warning
+
+// Bad rows are dropped. With no usable block, reason or "checked at", the panel stays hidden: the
+// list never shrinks, so an empty one is far more likely a fault than a real zero.
 function renderRejected(raw) {
   const whole = v => { const n = numOr(v, null); return Number.isInteger(n) && n >= 0 ? n : null; };
   // Unix seconds only: this also refuses milliseconds and anything Date cannot represent.
@@ -2469,7 +2471,8 @@ function renderRejected(raw) {
   const text = v => typeof v === "string" ? v.trim() : "";
   const d = obj(raw) || {}, reasons = obj(d.reasons) || {};
   const s = { checked: time(d.checked_ts), height: whole(d.checked_height),
-              since: whole(d.since_height), reasons: new Map(), blocks: [], marks: [] };
+              since: whole(d.since_height), reasons: new Map(), blocks: [], marks: [],
+              races: readRaces(d.races, whole) };
   for (const [id, r] of Object.entries(reasons)) {
     const label = text(obj(r) && r.label);
     if (label) s.reasons.set(id, { label, text: text(r.text) || label });
@@ -2477,9 +2480,11 @@ function renderRejected(raw) {
   const seen = new Set();
   for (const b of Array.isArray(d.blocks) ? d.blocks : []) {
     if (!obj(b) || typeof b.hash !== "string" || !/^[0-9a-f]{64}$/i.test(b.hash)) continue;
+    // sats stays null when the file has no usable reward yet: the block counts, its reward is
+    // shown as not known, and the totals say so.
     const row = { height: whole(b.height), hash: b.hash.toLowerCase(), ts: time(b.ts),
                   sats: whole(b.reward_sats), reason: s.reasons.has(b.reason) ? b.reason : null };
-    if (row.height === null || row.ts === null || row.sats === null || seen.has(row.hash)) continue;
+    if (row.height === null || row.ts === null || seen.has(row.hash)) continue;
     seen.add(row.hash);
     s.blocks.push(row);
   }
@@ -2493,6 +2498,24 @@ function renderRejected(raw) {
   REJECTED = ok ? s : null;
   $("rejectedSection").hidden = !ok;
   if (ok) paintRejected();
+}
+
+// {since, count, waiting, days: [{day, n}]}, day in whole UTC days since 1970. Null, which hides
+// only this part, unless every row is sound and the rows add up to the count.
+function readRaces(raw, whole) {
+  const r = obj(raw);
+  if (!r || !Array.isArray(r.series)) return null;
+  const out = { since: whole(r.since_height), count: whole(r.count), waiting: whole(r.waiting) || 0,
+                days: [] };
+  for (const p of r.series) {
+    const text = obj(p) && typeof p.day === "string" && /^20\d\d-\d\d-\d\d$/.test(p.day) ? p.day : "";
+    const ms = Date.parse(text + "T00:00:00Z"), n = whole(obj(p) && p.n);
+    if (!Number.isFinite(ms) || !n) return null;
+    out.days.push({ day: ms / 864e5, n });
+  }
+  out.days.sort((a, b) => a.day - b.day);
+  const sum = out.days.reduce((t, p) => t + p.n, 0);
+  return out.since !== null && out.count && sum === out.count ? out : null;
 }
 
 // null is a reason the file does not describe: still counted, under a neutral name.
@@ -2516,69 +2539,127 @@ function rbGroups() {
     color: i === 0 ? "var(--crit)" : RB_OTHERS[(i - 1) % RB_OTHERS.length] }));
 }
 
+// "3 for 45-day maturity", "1 whose reason is not known yet"
+const rbCount = g => fmt(g.n) + (g.id === "unknown" ? " whose reason is not known yet" : " for " + g.label);
+
 function paintRejected() {
   const { blocks, checked, height, since } = REJECTED;
   const cur = rbCurrent(), rule = rbReason(cur).label;
   const mine = blocks.filter(b => b.reason === cur), rest = blocks.filter(b => b.reason !== cur);
   $("rbCur").textContent = fmt(mine.length);
   $("rbCurK").textContent = (mine.length === 1 ? "block" : "blocks") +
-    " rejected for breaking " + (cur === null ? rule : "the " + rule + " rule");
+    (cur === "unknown" ? " rejected, reason not known yet" :
+     " rejected for breaking " + (cur === null ? rule : "the " + rule + " rule"));
   $("rbCurNote").textContent = mine.length ? "last one " + utcLabel(mine[0].ts) : "none seen";
   const xbt = list => (list.reduce((t, b) => t + b.sats, 0) / 1e8).toFixed(2);
-  $("rbXbt").textContent = xbt(mine);
-  $("rbXbtAll").textContent = xbt(blocks);
+  // Rewards that are not known are named, never added in as zero.
+  const without = list => { const n = list.filter(b => b.sats === null).length;
+    return n ? "; the reward of " + fmt(n) + " is not known yet" : ""; };
+  const xbtOrDash = list => list.length && list.every(b => b.sats === null) ? DASH : xbt(list);
+  $("rbXbt").textContent = xbtOrDash(mine);
+  if ($("rbXbtNote")) $("rbXbtNote").textContent = "block reward plus fees" + without(mine);
+  $("rbXbtAll").textContent = xbtOrDash(blocks);
   $("rbXbtAllNote").textContent = "running total across all " + fmt(blocks.length) +
-    " rejected blocks";
+    " rejected blocks" + without(blocks);
   $("rbAll").textContent = fmt(blocks.length);
   $("rbAllK").textContent = (blocks.length === 1 ? "block" : "blocks") +
     " rejected for any reason since block " + fmt(since);
   $("rbAllNote").textContent = rbGroups().filter(g => g.n).sort((a, b) => b.n - a.n)
-    .map(g => fmt(g.n) + " for " + g.label).join(" \u00b7 ");
+    .map(rbCount).join(" \u00b7 ");
 
   const row = b => { const d = new Date(b.ts * 1000); return el("tr", null,
     el("td", { class: "num" }, el("a", { href: "https://mempool.kilombino.com/block/" + b.hash,
       rel: "noopener noreferrer", style: "color:var(--signal)" }, fmt(b.height))),
     el("td", { class: "num", style: "white-space:nowrap" }, dayLabel(d) + " " + timeLabel(d)),
     el("td", { style: "min-width:24ch" }, rbReason(b.reason).text),
-    el("td", { class: "n" }, (b.sats / 1e8).toFixed(4))); };
+    el("td", { class: "n" }, b.sats === null ? "not known yet" : (b.sats / 1e8).toFixed(4))); };
   $("rbCurWrap").hidden = !mine.length;
   $("rbCurRows").replaceChildren(...mine.map(row));
   $("rbOldWrap").hidden = !rest.length;
   $("rbOldSummary").textContent = fmt(rest.length) +
-    (rest.length === 1 ? " block" : " blocks") + " rejected for other reasons";
+    (rest.length === 1 ? " block" : " blocks") + (rest.some(b => b.reason === "unknown")
+      ? " rejected for other reasons, or not known yet" : " rejected for other reasons");
   $("rbOldRows").replaceChildren(...rest.map(row));
 
   // The oldest enforcing release comes from policies.json; without it, no version is named.
   const min = /^\d+\.\d+(\.\d+)?$/.test(POLICY_MIN[cur] || "") ? POLICY_MIN[cur] : "";
   $("rbCap").textContent = "At least this many: a node only records the rejected blocks that " +
-    "reach it, so the real number can be higher. Last checked at " + utcLabel(checked) +
-    ", block " + fmt(height) + ". This panel is updated by hand, not hourly like most of " +
-    "the page." + (cur === null ? "" : (min ? " Releases older than " + min :
+    "reach it, so the real number can be higher. Checked every hour, last at " + utcLabel(checked) +
+    ", block " + fmt(height) + "." + (cur === null || cur === "unknown" ? "" : (min ? " Releases older than " + min :
     " Older releases") + " do not enforce the " + rule +
     " rule, so miners still on one should upgrade.");
+  if ($("rbStale")) {
+    $("rbStale").hidden = !(Date.now() / 1000 - checked > RB_STALE);
+    $("rbStaleText").textContent = "This panel may be out of date. It is checked every hour, but " +
+      "the last check that worked was at " + utcLabel(checked) + ".";
+  }
+  paintRaces();
   drawRejectedChart();
 }
 
-// Stacked bars, one per UTC day, to drawLineChart's recipe. The marks are numbered on the chart
-// and named under it: the first sits on the left edge, where a name would not fit.
+function paintRaces() {
+  const r = REJECTED.races, wrap = $("rcWrap");
+  if (!wrap) return;
+  wrap.hidden = !r;
+  if (!r) return;
+  $("rcCount").textContent = fmt(r.count);
+  $("rcCountK").textContent = (r.count === 1 ? "block" : "blocks") + " lost a race since block " +
+    fmt(r.since);
+  $("rcNote").textContent = "last one " + dayLabel(new Date(r.days[r.days.length - 1].day * 864e5));
+  $("rcCap").textContent = "Blocks per day. Older ones may be missing, and nodes may never have " +
+    "checked these blocks fully. A block is counted once the chain is six blocks past it." +
+    (r.waiting ? " " + fmt(r.waiting) + " more still to be dated." : "");
+}
+
+// Both charts of this panel: rejected blocks, and lost races if the file has them.
 function drawRejectedChart() {
-  const host = $("rbHost"), { blocks, marks, checked } = REJECTED;
-  const old = host.querySelector("svg"); if (old) old.remove();
-  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
-  const H = W < 430 ? 200 : W < 640 ? 225 : 250;
-  const padL = 36, padR = W < 430 ? 16 : 24, padT = 24, padB = 34;
-  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
-  const n1 = v => Math.round(v * 10) / 10;
+  const { blocks, marks, checked, races } = REJECTED;
   const dayOf = ts => Math.floor(ts / 86400), dateOf = day => new Date(day * 864e5);
   const times = [...blocks, ...marks].map(x => x.ts);
   const d0 = dayOf(Math.min(...times)), n = dayOf(Math.max(checked, ...times)) - d0 + 1;
-  const X = ts => padL + (ts / 86400 - d0) / n * pw;
   const groups = rbGroups(), perDay = new Map();
   for (const b of blocks) {
     const k = dayOf(b.ts);
     if (!perDay.has(k)) perDay.set(k, new Map());
     perDay.get(k).set(b.reason, (perDay.get(k).get(b.reason) || 0) + 1);
   }
+  const markText = m => m.label + ", " + dayLabel(new Date(m.ts * 1000));
+  drawDayBars($("rbHost"), { d0, n, groups, perDay, marks,
+    aria: "Stacked bar chart: rejected blocks per UTC day, " + dayLabelFull(dateOf(d0)) + " to " +
+      dayLabelFull(dateOf(d0 + n - 1)) + ". " + groups.map(rbCount).join(", ") +
+      "." + (marks.length ? " Marked: " + marks.map(markText).join("; ") + "." : "") });
+  $("rbLegend").replaceChildren(...groups.map(g => el("span", { class: "pc-leg" },
+    el("span", { class: "pc-sw", style: "background:" + g.color }),
+    el("span", null, g.label + " "),
+    el("span", { class: "pv" }, fmt(g.n)))));
+  $("rbMarks").replaceChildren(...marks.map((m, i) => el("span", { class: "pc-leg" },
+    el("span", { class: "pv" }, String(i + 1)),
+    el("span", null, markText(m)))));
+
+  if (!races || !$("rcHost")) return;
+  const r0 = races.days[0].day;
+  const rn = Math.max(dayOf(checked), races.days[races.days.length - 1].day) - r0 + 1;
+  drawDayBars($("rcHost"), { d0: r0, n: rn, marks: [], low: true,
+    groups: [{ id: "race", label: "lost race", color: "var(--text-3)" }],
+    perDay: new Map(races.days.map(p => [p.day, new Map([["race", p.n]])])),
+    aria: "Bar chart: lost races per UTC day, " + dayLabelFull(dateOf(r0)) + " to " +
+      dayLabelFull(dateOf(r0 + rn - 1)) + ". " + fmt(races.count) + " in total." });
+}
+
+// Stacked bars, one per UTC day, to drawLineChart's recipe. The marks are numbered on the chart
+// and named under it: the first sits on the left edge, where a name would not fit.
+// o: {d0, n: first day and number of days, groups: [{id, label, color}],
+//     perDay: day -> (group id -> count), marks: [{ts}], aria, low: a flatter chart}
+function drawDayBars(host, o) {
+  const { d0, n, groups, perDay, marks } = o;
+  const dateOf = day => new Date(day * 864e5);
+  const old = host.querySelector("svg"); if (old) old.remove();
+  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
+  const H = o.low ? 150 : W < 430 ? 200 : W < 640 ? 225 : 250;
+  const padL = 36, padR = W < 430 ? 16 : 24, padT = o.low ? 12 : 24, padB = 34;
+  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
+  const n1 = v => Math.round(v * 10) / 10;
+  const X = ts => padL + (ts / 86400 - d0) / n * pw;
   // Whole-number gridlines, as in drawSwitchedChart.
   const hi = Math.max(...[...perDay.values()].map(m => [...m.values()].reduce((a, b) => a + b, 0)));
   const step = Math.ceil(chNiceMax(hi / 5));
@@ -2627,20 +2708,9 @@ function drawRejectedChart() {
       base += c;
     }
   }
-  const markText = m => m.label + ", " + dayLabel(new Date(m.ts * 1000));
-  const aria = "Stacked bar chart: rejected blocks per UTC day, " + dayLabelFull(dateOf(d0)) + " to " +
-    dayLabelFull(dateOf(d0 + n - 1)) + ". " + groups.map(g => fmt(g.n) + " for " + g.label).join(", ") +
-    "." + (marks.length ? " Marked: " + marks.map(markText).join("; ") + "." : "");
   host.insertAdjacentHTML("afterbegin",
     '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" role="img" ' +
-    'aria-label="' + esc(aria) + '">' + grid + xax + rules + bars + "</svg>");
-  $("rbLegend").replaceChildren(...groups.map(g => el("span", { class: "pc-leg" },
-    el("span", { class: "pc-sw", style: "background:" + g.color }),
-    el("span", null, g.label + " "),
-    el("span", { class: "pv" }, fmt(g.n)))));
-  $("rbMarks").replaceChildren(...marks.map((m, i) => el("span", { class: "pc-leg" },
-    el("span", { class: "pv" }, String(i + 1)),
-    el("span", null, markText(m)))));
+    'aria-label="' + esc(o.aria) + '">' + grid + xax + rules + bars + "</svg>");
 }
 
 // ---- Upgrade speed: how long each release took to reach a quarter, half, three quarters ----
@@ -2843,7 +2913,7 @@ fetch("switched-nodes.json?t=" + Date.now())
   .then(renderSwitched)
   .catch(() => { SWITCHED = null; $("switchedSection").hidden = true; });
 
-// rejected-blocks.json: optional, updated by hand. Missing or malformed leaves the panel hidden.
+// rejected-blocks.json: optional, updated hourly. Missing or malformed leaves the panel hidden.
 fetch("rejected-blocks.json?t=" + Date.now())
   .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
   .then(renderRejected)

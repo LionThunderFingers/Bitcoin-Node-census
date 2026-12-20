@@ -409,12 +409,13 @@ td.pace{font-size:12.5px;color:var(--text-2)}
              enough.</p>
         </details>
       </div>
+      <div class="scope" id="rbStale" role="status" hidden><p id="rbStaleText"></p></div>
       <div class="figures" style="margin-top:16px">
         <div class="fig lead"><div class="v num" id="rbCur"></div>
           <div class="k" id="rbCurK"></div><div class="note" id="rbCurNote"></div></div>
         <div class="fig"><div class="v num" id="rbXbt"></div>
           <div class="k">XBT in rewards missed on those blocks</div>
-          <div class="note">block reward plus fees</div></div>
+          <div class="note" id="rbXbtNote">block reward plus fees</div></div>
         <div class="fig"><div class="v num" id="rbAll"></div>
           <div class="k" id="rbAllK"></div><div class="note" id="rbAllNote"></div></div>
         <div class="fig"><div class="v num" id="rbXbtAll"></div>
@@ -450,6 +451,17 @@ td.pace{font-size:12.5px;color:var(--text-2)}
         </div>
       </details>
       <p class="cap" id="rbCap"></p>
+      <div id="rcWrap" style="margin-top:26px" hidden>
+        <h3 class="sub-head">Lost races</h3>
+        <div class="figures" style="margin-top:12px">
+          <div class="fig"><div class="v num" id="rcCount"></div>
+            <div class="k" id="rcCountK"></div><div class="note" id="rcNote"></div></div>
+        </div>
+        <p class="cap">This is normal and not a rule break: two miners found a block at about the
+           same time, and only one could count.</p>
+        <div class="chart-host" id="rcHost" style="margin-top:12px"></div>
+        <p class="cap" id="rcCap"></p>
+      </div>
     </section>
 
     <section id="policyChartSection" class="span2" hidden>
