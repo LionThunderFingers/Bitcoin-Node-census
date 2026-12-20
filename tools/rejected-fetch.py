@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep rejected-blocks.json current: blocks the network's nodes rejected, why, and lost races.
+"""Keep rejected-blocks.json current: blocks the network's nodes rejected, and why.
 
 Runs hourly, unprivileged, standard library only. It reads the chain tips two public block
 explorers publish (a getchaintips list each), and checks every new invalid block itself:
@@ -21,11 +21,6 @@ explorers publish (a getchaintips list each), and checks every new invalid block
   publish only the blocks in which we found a violation.
 * A published block is never dropped, and only "unknown" ever changes (to the real reason). A
   block without a decoded body has no reward_sats: the key is left out, never 0.
-
-Lost races are blocks in valid-headers or valid-fork branches since BLAKE2b started: valid as far
-as the sites know, but another block won that height. They count once they are RACE_DEPTH blocks
-deep, every block of a branch counts, and branches over MAX_BRANCH are a chain split and ignored.
-The node behind a site may never have checked them fully, so do not call them proven valid.
 
 Only numbers, hashes and the fixed strings below are ever written; no text from a site is, in the
 output or in the log. If neither site answers, the files are left alone and the exit code is 0.
@@ -67,10 +62,10 @@ MAX_TIPS = 5000
 TIMEOUT, READ_LIMIT = 20, 60                   # seconds: per socket read, per response
 WORKERS, SPACING = 3, 0.1                      # at most 10 requests a second over both sites
 MAX_REQUESTS, MAX_SECONDS = 1200, 600          # per run
-MAX_BLOCKS, MAX_RACES = 8, 40                  # looked at per run
-MAX_PENDING, MAX_RACE_STATE = 300, 5000
+MAX_BLOCKS = 8                                 # looked at per run
+MAX_PENDING = 300
 MAX_TRIES, QUICK_TRIES = 30, 6                 # hourly at first, then daily, then give up
-MAX_BRANCH, RACE_DEPTH = 10, 6
+MAX_BRANCH = 10
 STUCK = 6 * 3600                               # a site whose tip stands still this long is ignored
 CHUNK = 30
 
@@ -89,7 +84,6 @@ MARKS = [
     {"height": 986399, "ts": 1797436653, "label": "29.4.2 starts allowing early spends"},
 ]
 _HASH = re.compile(r"[0-9a-f]{64}")
-_DAY = re.compile(r"\d{4}-\d\d-\d\d")
 
 
 def log(msg):
@@ -567,7 +561,7 @@ def new_state(doc):
             "reasons": doc["reasons"], "marks": doc["marks"], "blocks": doc["blocks"],
             "pending": {b["hash"]: new_entry(b["height"], b["hash"], False)
                         for b in doc["blocks"] if b["reason"] == "unknown"},
-            "races": {}, "race_todo": {}, "coinbases": {}, "sites": {}}
+            "coinbases": {}, "sites": {}}
 
 
 def load_state(folder, seed, empty, now):
@@ -575,7 +569,7 @@ def load_state(folder, seed, empty, now):
         st = read_json(os.path.join(folder, STATE_NAME))
         need(isinstance(st, dict) and st.get("format") == STATE_FORMAT, "state")
         validate(build(st), now)
-        need(all(isinstance(st[k], dict) for k in ("pending", "race_todo", "coinbases", "sites"))
+        need(all(isinstance(st[k], dict) for k in ("pending", "coinbases", "sites"))
              and all(set(new_entry(0, "", False)) <= set(e) for e in st["pending"].values()),
              "state")
         if seed or empty:
@@ -600,20 +594,13 @@ def load_state(folder, seed, empty, now):
 
 def build(st):
     """The public document."""
-    days = {}
-    for _, ts in st["races"].values():
-        day = time.strftime("%Y-%m-%d", time.gmtime(ts))
-        days[day] = days.get(day, 0) + 1
     reasons = dict(st["reasons"])
     for b in st["blocks"]:
         if b["reason"] not in reasons:
             reasons[b["reason"]] = REASONS[b["reason"]]
     return {"checked_ts": st["checked"][0], "checked_height": st["checked"][1],
             "since_height": SINCE, "source": SOURCE, "reasons": reasons, "marks": st["marks"],
-            "blocks": sorted(st["blocks"], key=lambda b: b["height"]),
-            "races": {"since_height": FORK_HEIGHT, "count": len(st["races"]),
-                      "waiting": len(st["race_todo"]),
-                      "series": [{"day": d, "n": days[d]} for d in sorted(days)]}}
+            "blocks": sorted(st["blocks"], key=lambda b: b["height"])}
 
 
 def dump(doc):
@@ -631,7 +618,7 @@ def validate(d, now=None):
             need(isinstance(obj[k], str) and 0 < len(obj[k]) <= 200 and obj[k].isprintable(), k)
 
     top = {"checked_ts", "checked_height", "since_height", "source", "reasons", "marks", "blocks"}
-    need(isinstance(d, dict) and set(d) - {"races"} == top, "keys")
+    need(isinstance(d, dict) and set(d) == top, "keys")
     need(is_int(d["checked_ts"], FORK_TS, late), "checked_ts")
     need(is_int(d["checked_height"], FORK_HEIGHT, MAX_HEIGHT), "checked_height")
     need(is_int(d["since_height"], 0, MAX_HEIGHT), "since_height")
@@ -656,17 +643,6 @@ def validate(d, now=None):
              and isinstance(b["reason"], str) and b["reason"] in d["reasons"]
              and is_int(b.get("reward_sats", 0), 0, MAX_REWARD), "block")
         seen.add(b["hash"])
-    if "races" in d:
-        r = d["races"]
-        need(isinstance(r, dict) and set(r) == {"since_height", "count", "waiting", "series"}
-             and all(is_int(r[k]) for k in ("since_height", "count", "waiting"))
-             and isinstance(r["series"], list), "races")
-        last = ""
-        for p in r["series"]:
-            need(isinstance(p, dict) and set(p) == {"day", "n"} and isinstance(p["day"], str)
-                 and _DAY.fullmatch(p["day"]) and p["day"] > last and is_int(p["n"], 1), "races series")
-            last = p["day"]
-        need(sum(p["n"] for p in r["series"]) == r["count"], "races sum")
 
 
 def merge(new, old):
@@ -683,8 +659,6 @@ def merge(new, old):
         blocks[b["hash"]] = b
     out = dict(new, reasons={**new["reasons"], **old["reasons"]}, marks=old["marks"],
                blocks=sorted(blocks.values(), key=lambda b: b["height"]))
-    if "races" not in new and "races" in old:
-        out["races"] = old["races"]
     return out
 
 
@@ -886,45 +860,6 @@ def do_invalid(net, st, tips, now, save):
         save()
 
 
-def do_races(net, st, tips, now):
-    skip = {b["hash"] for b in st["blocks"]} | set(st["pending"])
-    todo, races = st["race_todo"], st["races"]
-
-    def add(hsh, height, branch):
-        if (hsh not in skip and hsh not in races and hsh not in todo and is_block_hash(hsh)
-                and len(todo) + len(races) < MAX_RACE_STATE):
-            todo[hsh] = {"height": height, "branch": branch, "tries": 0, "due": 0}
-
-    for top, _, rows in tips.values():
-        for hsh, (height, branch, status) in rows.items():
-            if (status in ("valid-headers", "valid-fork") and 1 <= branch <= MAX_BRANCH
-                    and height - branch + 1 >= FORK_HEIGHT and height <= top - RACE_DEPTH):
-                add(hsh, height, branch)
-    for hsh in skip:                           # rejected after all, or in dispute
-        todo.pop(hsh, None)
-        races.pop(hsh, None)
-    due = [h for h in todo if now >= todo[h]["due"]]
-    for hsh in sorted(due, key=lambda h: (todo[h]["tries"], -todo[h]["height"]))[:MAX_RACES]:
-        if net.stuck():
-            break
-        e = todo[hsh]
-        # A site that lists it first, and of those the one with the smaller answer.
-        sites = sorted(tips, key=lambda s: (hsh not in tips[s][2], s != RAW_SITE))
-        head = get_header(net, hsh, e["height"], now, sites)
-        active = on_active_chain(net, e["height"], hsh, tips) if head else None
-        if active is None:
-            later(e, now)
-            continue
-        del todo[hsh]
-        if active:
-            log("block %d %s: listed as a lost race but on a site's active chain, ignored"
-                % (e["height"], hsh))
-            continue
-        races[hsh] = [e["height"], head["ts"]]
-        if e["branch"] > 1:
-            add(head["prev"], e["height"] - 1, e["branch"] - 1)
-
-
 def run(folder, net=None, now=None, seed=None, empty=False):
     net, now = net or Net(), int(now or time.time())
     os.makedirs(folder, exist_ok=True)
@@ -939,7 +874,6 @@ def run(folder, net=None, now=None, seed=None, empty=False):
         return 0
     queue_invalid(st, tips)
     do_invalid(net, st, tips, now, save)
-    do_races(net, st, tips, now)
     st["coinbases"] = dict(list(st["coinbases"].items())[-2000:])
     # The lower tip: up to there, every site that answered has been asked.
     st["checked"] = [max(now, st["checked"][0]), min(t[0] for t in tips.values())]
@@ -947,9 +881,8 @@ def run(folder, net=None, now=None, seed=None, empty=False):
     validate(doc, now)
     save()                                     # first, so the result can always be made again
     write_atomic(os.path.join(folder, OUT_NAME), dump(doc))
-    log("%d rejected blocks, %d waiting, %d lost races, %d not dated yet, block %d, %d requests"
-        % (len(doc["blocks"]), len(st["pending"]), doc["races"]["count"],
-           doc["races"]["waiting"], doc["checked_height"], net.used))
+    log("%d rejected blocks, %d waiting, block %d, %d requests"
+        % (len(doc["blocks"]), len(st["pending"]), doc["checked_height"], net.used))
     return 0
 
 
@@ -1163,35 +1096,36 @@ def _run_self_test():
         w.add(block(985100, [tx([(w.plain(2), 0)])], salt=b"u"), 985100)
         w.add(block(961982, [], salt=b"o"), 961982, (0,), 351)
         w.add(block(973445, [], salt=b"p"), 973445, (0, 1), 8)
-        race = w.add(block(985200, [], ts=T - 86400), 985200, (0,), status="valid-headers")
+        w.add(block(985200, []), 985200, (0, 1), status="valid-headers")
         w.add(block(985300, []), 985300, (1,), status="valid-fork")
         w.add(block(985400, []), 985400, (0, 1), status="headers-only")
-        w.add(block(986899, []), 986899, (0, 1), status="valid-fork")
         folder, doc = fresh(w)
-        check_("three blocks, three reasons", rows(doc), [
+        check_("only invalid tips count: three blocks, three reasons", rows(doc), [
             (975000, "double-spend", 312500000), (985000, "maturity180", 312500000),
             (985100, "unknown", 312500000)])
         check_("checked time and height", (doc["checked_ts"], doc["checked_height"]), (NOW, 986900))
-        check_("races: both sites, not headers-only, not one near the tip",
-               (doc["races"]["count"], [p["n"] for p in doc["races"]["series"]]), (2, [1, 1]))
         before = len(w.log)
         _, again = go(folder, w, NOW + 3600)
         check_("a second run changes only the time",
                dict(again, checked_ts=0) == dict(doc, checked_ts=0))
         check_("and asks for nothing but the tips", len(w.log) - before, 2)
 
-        # --- a race that turns out invalid moves ---
-        for s in (0, 1):
-            w.tips[s][race] = {"height": 985200, "hash": race, "branchlen": 1, "status": "invalid"}
-        _, doc = go(folder, w, NOW + 7200)
-        check_("a lost race later called invalid moves to the rejected blocks",
-               (doc["races"]["count"], (985200, "unknown", 312500000) in rows(doc)), (1, True))
         # --- and nothing is dropped ---
         kept = doc["blocks"]
         w.tips = [{}, {}]
         _, doc = go(folder, w, NOW + 9000)
-        check_("sites stop listing everything: blocks and races stay",
-               (doc["blocks"], doc["races"]["count"]), (kept, 1))
+        check_("sites stop listing everything: the blocks stay", doc["blocks"], kept)
+
+        # --- one site calls it invalid, the other a valid fork ---
+        for good, want in ((False, [(985000, "maturity180", 312500000)]), (True, [])):
+            w = World()
+            spend = tx([(w.plain(1) if good else w.coin(980000), 0)])
+            both = block(985000, [spend])
+            w.add(both, 985000, (0,), status="valid-headers")
+            w.add(both, 985000, (1,))
+            check_("invalid on one site, valid-headers on the other, violation %s: %s"
+                   % (("not found", "waits") if good else ("found", "published")),
+                   rows(fresh(w)[1]), want)
 
         # --- who to believe ---
         def one(sites, good, **kw):
@@ -1340,18 +1274,6 @@ def _run_self_test():
                                             "branchlen": 1, "status": "invalid"}
         check_("a flood of made-up invalid blocks: nothing published, few requests",
                (rows(fresh(w)[1]), len(w.log) < 60), ([], True))
-        w = World()
-        w.add(block(985000, []), 985000, (0,), status="valid-fork")
-        w.active = {985000: next(iter(w.tips[0]))}
-        check_("an active block called a lost race is not counted", fresh(w)[1]["races"]["count"], 0)
-        w = World()
-        low = block(985000, [], salt=b"1")
-        w.blocks[low[0]] = low[1]
-        w.add(block(985001, [], prev=low[0]), 985001, status="valid-headers", branch=2)
-        folder, doc = fresh(w)
-        check_("a two-block losing branch counts both blocks",
-               (doc["races"]["count"], go(folder, w, NOW + 60)[1]["races"]["count"]), (1, 2))
-
         # --- seeding ---
         w, hsh = one((0, 1), False)
         seed = fresh(World())[1]
@@ -1419,7 +1341,6 @@ def _run_self_test():
                 ("a reward of null", lambda d: d["blocks"][0].update(reward_sats=None)),
                 ("the same block twice", lambda d: d["blocks"].append(d["blocks"][0])),
                 ("an older check", lambda d: d.update(checked_ts=d["checked_ts"] - 1)),
-                ("races that do not add up", lambda d: d["races"].update(count=99)),
                 ("missing blocks", lambda d: d.pop("blocks"))):
             check_("the gate refuses " + label, gate(change), "refused")
         write_atomic(src, dump(good))

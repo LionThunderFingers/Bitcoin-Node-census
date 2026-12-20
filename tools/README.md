@@ -123,9 +123,9 @@ clone of this repo, so a push here cannot change what runs on the host.
   - *Failures.* A missing day is skipped and counted in `days_missing`; so is a corrupt archive,
     until it is replaced. If the job fails, the last good result stays published and the panel
     shows its date. Check `journalctl -u seed-switched`.
-- `rejected-fetch.py` (separate, unprivileged, user `census-fetch`) finds the blocks nodes rejected
-  and the blocks that lost a race. `rejected-fetch.timer` runs it at :12 every hour; the publish
-  after it only validates and copies the result.
+- `rejected-fetch.py` (separate, unprivileged, user `census-fetch`) finds the blocks nodes rejected.
+  `rejected-fetch.timer` runs it at :12 every hour; the publish after it only validates and copies
+  the result.
   - *Source.* `/api/v1/chain-tips` of mempool.guide and mempool.kilombino.com. Nothing else they
     say is trusted: block headers, blocks and spent transactions are fetched raw and must hash to
     what was asked for. Only mempool.kilombino.com hands out raw rejected blocks, so while it is
@@ -134,10 +134,8 @@ clone of this repo, so a push here cannot change what runs on the host.
     Never if a site that is up has it on its active chain. Everything else waits in `state.json` and
     is logged. Of an invalid branch longer than one block, only blocks with a violation we found.
   - *Files*, in `/var/lib/census-rejected`: `state.json` (nothing private) and
-    `rejected-blocks.json`. A damaged state is rebuilt from the last result; lost races are then
-    counted again from what the sites still list.
-  - *Limits.* Per run 1200 requests, 10 minutes, 8 new blocks and 40 new races; the rest waits for
-    the next run. An unexplained block is retried 6 times hourly, then daily, 30 times in all.
+    `rejected-blocks.json`. A damaged state is rebuilt from the last result.
+  - *Limits.* Per run 1200 requests, 10 minutes and 8 new blocks; the rest waits for the next run. An unexplained block is retried 6 times hourly, then daily, 30 times in all.
   - *Failures.* With both sites down nothing changes, the exit code is 0 and the page warns once
     `checked_ts` is over 6 hours old. A site whose tip has not moved for 6 hours is ignored. Check
     `journalctl -u rejected-fetch`.
@@ -209,12 +207,10 @@ cp tools/systemd/rejected-fetch.{service,timer} /etc/systemd/system/
 install -d -o census-fetch -g census-fetch -m 0755 /var/lib/census-rejected
 install -o census-fetch -g census-fetch -m 0644 /var/lib/census-site/rejected-blocks.json /var/lib/census-rejected/
 systemctl daemon-reload
-for i in 1 2 3 4 5; do systemctl start rejected-fetch; done   # each run dates 40 lost races
-journalctl -u rejected-fetch -n 20 --no-pager   # must end with "0 not dated yet"
+systemctl start rejected-fetch   # once
+journalctl -u rejected-fetch -n 20 --no-pager   # must end with a line like "35 rejected blocks, 0 waiting, ..."
 systemctl enable --now rejected-fetch.timer
 ```
-
-Do this before installing the new `seed-publish`, so the first publish has every lost race.
 
 The Knots tag fetcher is installed the same way, under its own user:
 
@@ -321,8 +317,7 @@ changed a published field's meaning, which the downstream contract forbids.
 | `series` | one point per day: running totals of today's `count`, each switch on the day of its first check on the new chain. Rewritten daily, not a log of past publishes. |
 
 `rejected-blocks.json` (optional), from `rejected-fetch.py` via `seed-publish`. Was edited by hand
-until 2026-12-20. Added since: `races` (`since_height`, `count`, `waiting`, `series` of `{day, n}`),
-the reason id `unknown`, and blocks without `reward_sats` while the reward is not known. The full
+until 2026-12-20. Added since: the reason id `unknown`, and blocks without `reward_sats` while the reward is not known. The full
 field list is in the main README.
 
 One behaviour change worth flagging to consumers, because it is a fix rather than an

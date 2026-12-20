@@ -2471,8 +2471,7 @@ function renderRejected(raw) {
   const text = v => typeof v === "string" ? v.trim() : "";
   const d = obj(raw) || {}, reasons = obj(d.reasons) || {};
   const s = { checked: time(d.checked_ts), height: whole(d.checked_height),
-              since: whole(d.since_height), reasons: new Map(), blocks: [], marks: [],
-              races: readRaces(d.races, whole) };
+              since: whole(d.since_height), reasons: new Map(), blocks: [], marks: [] };
   for (const [id, r] of Object.entries(reasons)) {
     const label = text(obj(r) && r.label);
     if (label) s.reasons.set(id, { label, text: text(r.text) || label });
@@ -2498,24 +2497,6 @@ function renderRejected(raw) {
   REJECTED = ok ? s : null;
   $("rejectedSection").hidden = !ok;
   if (ok) paintRejected();
-}
-
-// {since, count, waiting, days: [{day, n}]}, day in whole UTC days since 1970. Null, which hides
-// only this part, unless every row is sound and the rows add up to the count.
-function readRaces(raw, whole) {
-  const r = obj(raw);
-  if (!r || !Array.isArray(r.series)) return null;
-  const out = { since: whole(r.since_height), count: whole(r.count), waiting: whole(r.waiting) || 0,
-                days: [] };
-  for (const p of r.series) {
-    const text = obj(p) && typeof p.day === "string" && /^20\d\d-\d\d-\d\d$/.test(p.day) ? p.day : "";
-    const ms = Date.parse(text + "T00:00:00Z"), n = whole(obj(p) && p.n);
-    if (!Number.isFinite(ms) || !n) return null;
-    out.days.push({ day: ms / 864e5, n });
-  }
-  out.days.sort((a, b) => a.day - b.day);
-  const sum = out.days.reduce((t, p) => t + p.n, 0);
-  return out.since !== null && out.count && sum === out.count ? out : null;
 }
 
 // null is a reason the file does not describe: still counted, under a neutral name.
@@ -2585,81 +2566,37 @@ function paintRejected() {
   const min = /^\d+\.\d+(\.\d+)?$/.test(POLICY_MIN[cur] || "") ? POLICY_MIN[cur] : "";
   $("rbCap").textContent = "At least this many: a node only records the rejected blocks that " +
     "reach it, so the real number can be higher. Checked every hour, last at " + utcLabel(checked) +
-    ", block " + fmt(height) + "." + (cur === null || cur === "unknown" ? "" : (min ? " Releases older than " + min :
-    " Older releases") + " do not enforce the " + rule +
+    ", block " + fmt(height) + "." + (cur === null || cur === "unknown" ? "" :
+    (min ? " Releases older than " + min : " Older releases") + " do not enforce the " + rule +
     " rule, so miners still on one should upgrade.");
   if ($("rbStale")) {
     $("rbStale").hidden = !(Date.now() / 1000 - checked > RB_STALE);
     $("rbStaleText").textContent = "This panel may be out of date. It is checked every hour, but " +
       "the last check that worked was at " + utcLabel(checked) + ".";
   }
-  paintRaces();
   drawRejectedChart();
 }
 
-function paintRaces() {
-  const r = REJECTED.races, wrap = $("rcWrap");
-  if (!wrap) return;
-  wrap.hidden = !r;
-  if (!r) return;
-  $("rcCount").textContent = fmt(r.count);
-  $("rcCountK").textContent = (r.count === 1 ? "block" : "blocks") + " lost a race since block " +
-    fmt(r.since);
-  $("rcNote").textContent = "last one " + dayLabel(new Date(r.days[r.days.length - 1].day * 864e5));
-  $("rcCap").textContent = "Blocks per day. Older ones may be missing, and nodes may never have " +
-    "checked these blocks fully. A block is counted once the chain is six blocks past it." +
-    (r.waiting ? " " + fmt(r.waiting) + " more still to be dated." : "");
-}
-
-// Both charts of this panel: rejected blocks, and lost races if the file has them.
+// Stacked bars, one per UTC day, to drawLineChart's recipe. The marks are numbered on the chart
+// and named under it: the first sits on the left edge, where a name would not fit.
 function drawRejectedChart() {
-  const { blocks, marks, checked, races } = REJECTED;
+  const host = $("rbHost"), { blocks, marks, checked } = REJECTED;
+  const old = host.querySelector("svg"); if (old) old.remove();
+  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
+  const H = W < 430 ? 200 : W < 640 ? 225 : 250;
+  const padL = 36, padR = W < 430 ? 16 : 24, padT = 24, padB = 34;
+  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
+  const n1 = v => Math.round(v * 10) / 10;
   const dayOf = ts => Math.floor(ts / 86400), dateOf = day => new Date(day * 864e5);
   const times = [...blocks, ...marks].map(x => x.ts);
   const d0 = dayOf(Math.min(...times)), n = dayOf(Math.max(checked, ...times)) - d0 + 1;
+  const X = ts => padL + (ts / 86400 - d0) / n * pw;
   const groups = rbGroups(), perDay = new Map();
   for (const b of blocks) {
     const k = dayOf(b.ts);
     if (!perDay.has(k)) perDay.set(k, new Map());
     perDay.get(k).set(b.reason, (perDay.get(k).get(b.reason) || 0) + 1);
   }
-  const markText = m => m.label + ", " + dayLabel(new Date(m.ts * 1000));
-  drawDayBars($("rbHost"), { d0, n, groups, perDay, marks,
-    aria: "Stacked bar chart: rejected blocks per UTC day, " + dayLabelFull(dateOf(d0)) + " to " +
-      dayLabelFull(dateOf(d0 + n - 1)) + ". " + groups.map(rbCount).join(", ") +
-      "." + (marks.length ? " Marked: " + marks.map(markText).join("; ") + "." : "") });
-  $("rbLegend").replaceChildren(...groups.map(g => el("span", { class: "pc-leg" },
-    el("span", { class: "pc-sw", style: "background:" + g.color }),
-    el("span", null, g.label + " "),
-    el("span", { class: "pv" }, fmt(g.n)))));
-  $("rbMarks").replaceChildren(...marks.map((m, i) => el("span", { class: "pc-leg" },
-    el("span", { class: "pv" }, String(i + 1)),
-    el("span", null, markText(m)))));
-
-  if (!races || !$("rcHost")) return;
-  const r0 = races.days[0].day;
-  const rn = Math.max(dayOf(checked), races.days[races.days.length - 1].day) - r0 + 1;
-  drawDayBars($("rcHost"), { d0: r0, n: rn, marks: [], low: true,
-    groups: [{ id: "race", label: "lost race", color: "var(--text-3)" }],
-    perDay: new Map(races.days.map(p => [p.day, new Map([["race", p.n]])])),
-    aria: "Bar chart: lost races per UTC day, " + dayLabelFull(dateOf(r0)) + " to " +
-      dayLabelFull(dateOf(r0 + rn - 1)) + ". " + fmt(races.count) + " in total." });
-}
-
-// Stacked bars, one per UTC day, to drawLineChart's recipe. The marks are numbered on the chart
-// and named under it: the first sits on the left edge, where a name would not fit.
-// o: {d0, n: first day and number of days, groups: [{id, label, color}],
-//     perDay: day -> (group id -> count), marks: [{ts}], aria, low: a flatter chart}
-function drawDayBars(host, o) {
-  const { d0, n, groups, perDay, marks } = o;
-  const dateOf = day => new Date(day * 864e5);
-  const old = host.querySelector("svg"); if (old) old.remove();
-  const W = Math.max(280, Math.round(numOr(host.clientWidth, 0) || 600));
-  const H = o.low ? 150 : W < 430 ? 200 : W < 640 ? 225 : 250;
-  const padL = 36, padR = W < 430 ? 16 : 24, padT = o.low ? 12 : 24, padB = 34;
-  const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - padT - padB);
-  const n1 = v => Math.round(v * 10) / 10;
-  const X = ts => padL + (ts / 86400 - d0) / n * pw;
   // Whole-number gridlines, as in drawSwitchedChart.
   const hi = Math.max(...[...perDay.values()].map(m => [...m.values()].reduce((a, b) => a + b, 0)));
   const step = Math.ceil(chNiceMax(hi / 5));
@@ -2708,9 +2645,20 @@ function drawDayBars(host, o) {
       base += c;
     }
   }
+  const markText = m => m.label + ", " + dayLabel(new Date(m.ts * 1000));
+  const aria = "Stacked bar chart: rejected blocks per UTC day, " + dayLabelFull(dateOf(d0)) + " to " +
+    dayLabelFull(dateOf(d0 + n - 1)) + ". " + groups.map(rbCount).join(", ") +
+    "." + (marks.length ? " Marked: " + marks.map(markText).join("; ") + "." : "");
   host.insertAdjacentHTML("afterbegin",
     '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" role="img" ' +
-    'aria-label="' + esc(o.aria) + '">' + grid + xax + rules + bars + "</svg>");
+    'aria-label="' + esc(aria) + '">' + grid + xax + rules + bars + "</svg>");
+  $("rbLegend").replaceChildren(...groups.map(g => el("span", { class: "pc-leg" },
+    el("span", { class: "pc-sw", style: "background:" + g.color }),
+    el("span", null, g.label + " "),
+    el("span", { class: "pv" }, fmt(g.n)))));
+  $("rbMarks").replaceChildren(...marks.map((m, i) => el("span", { class: "pc-leg" },
+    el("span", { class: "pv" }, String(i + 1)),
+    el("span", null, markText(m)))));
 }
 
 // ---- Upgrade speed: how long each release took to reach a quarter, half, three quarters ----

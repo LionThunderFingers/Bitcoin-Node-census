@@ -1,5 +1,5 @@
 [Unit]
-Description=Find rejected blocks and lost races from two public block explorers
+Description=Find rejected blocks from two public block explorers
 After=network-online.target
 Wants=network-online.target
 

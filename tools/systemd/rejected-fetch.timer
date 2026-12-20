@@ -1,5 +1,5 @@
 [Unit]
-Description=Find rejected blocks and lost races hourly, before seed-publish
+Description=Find rejected blocks hourly, before seed-publish
 
 [Timer]
 # seed-publish runs at about :29.
