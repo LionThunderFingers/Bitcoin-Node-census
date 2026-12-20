@@ -129,13 +129,14 @@ clone of this repo, so a push here cannot change what runs on the host.
   - *Source.* `/api/v1/chain-tips` of mempool.guide and mempool.kilombino.com. Nothing else they
     say is trusted: block headers, blocks and spent transactions are fetched raw and must hash to
     what was asked for. Only mempool.kilombino.com hands out raw rejected blocks, so while it is
-    down a new one is published with reason `unknown` at best, and looked at again later.
+    down new ones wait.
   - *Trust.* Published if both sites call the hash invalid, or one does and we found the violation.
     Never if a site that is up has it on its active chain. Everything else waits in `state.json` and
     is logged. Of an invalid branch longer than one block, only blocks with a violation we found.
   - *Files*, in `/var/lib/census-rejected`: `state.json` (nothing private) and
     `rejected-blocks.json`. A damaged state is rebuilt from the last result.
-  - *Limits.* Per run 1200 requests, 10 minutes and 8 new blocks; the rest waits for the next run. An unexplained block is retried 6 times hourly, then daily, 30 times in all.
+  - *Limits.* Per run 1200 requests, 10 minutes and 8 new blocks; the rest waits for the next run. An
+    unexplained block is retried 6 times hourly, then daily, 30 times in all.
   - *Failures.* With both sites down nothing changes, the exit code is 0 and the page warns once
     `checked_ts` is over 6 hours old. A site whose tip has not moved for 6 hours is ignored. Check
     `journalctl -u rejected-fetch`.
