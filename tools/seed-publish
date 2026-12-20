@@ -818,7 +818,7 @@ PY
     echo "--- rejected-blocks.json through --no-git ---"
     # <checked_ts> <blocks>: the file as the fetcher writes it
     rj_doc() {
-        printf '%s' '{"checked_ts":'"$1"',"checked_height":986900,"since_height":973440,"source":"invalid chain tips listed by two public block explorers, checked hourly; each block decoded by this script","reasons":{"maturity45":{"label":"45-day maturity","text":"spent a mining reward less than 45 days old"}},"marks":[],"blocks":['"$2"'],"races":{"since_height":961640,"count":1,"waiting":0,"series":[{"day":"2026-10-29","n":1}]}}'
+        printf '%s' '{"checked_ts":'"$1"',"checked_height":986900,"since_height":973440,"source":"invalid chain tips listed by two public block explorers, checked hourly; each block decoded by the census","reasons":{"maturity45":{"label":"45-day maturity","text":"spent a mining reward less than 45 days old"}},"marks":[],"blocks":['"$2"'],"races":{"since_height":961640,"count":1,"waiting":0,"series":[{"day":"2026-10-29","n":1}]}}'
     }
     RJ_A='{"height":973543,"hash":"000000000000000005362588a4c6d83fdc12fcf34a1f5c42fa8aaa4d9f8960a2","ts":1790053395,"reason":"maturity45","reward_sats":312549520}'
     RJ_B='{"height":973545,"hash":"0000000000000000ef2e56ff06e9628370587997e1413058587c1cc0233066da","ts":1790056068,"reason":"maturity45","reward_sats":312583046}'

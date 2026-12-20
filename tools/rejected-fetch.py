@@ -75,7 +75,7 @@ STUCK = 6 * 3600                               # a site whose tip stands still t
 CHUNK = 30
 
 SOURCE = ("invalid chain tips listed by two public block explorers, checked hourly; "
-          "each block decoded by this script")
+          "each block decoded by the census")
 REASONS = {
     "maturity45": {"label": "45-day maturity", "text": "spent a mining reward less than 45 days old"},
     "maturity180": {"label": "180-day maturity",
