@@ -1,0 +1,39 @@
+[Unit]
+Description=Find rejected blocks and lost races from two public block explorers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=census-fetch
+StateDirectory=census-rejected
+ExecStart=/usr/bin/python3 -I /usr/local/lib/census-tools/rejected-fetch.py
+# The script stops asking after 10 minutes; this is the real cap. Its log goes to the journal.
+TimeoutStartSec=14min
+# Unprivileged: no deploy key, no site clone; writes only its own state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=true
+LockPersonality=true
+# The site clone, the seeder data and the publish config are unreadable to the fetcher.
+InaccessiblePaths=/var/lib/census-site /var/lib/dnsseed /var/lib/lionseed -/etc/default/seed-publish
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+# AF_UNIX kept for name resolution (resolved/nscd).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryMax=256M
+# seed-publish (root) reads the result.
+UMask=0022

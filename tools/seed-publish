@@ -84,6 +84,8 @@ CESSPOOL_CACHE="${CESSPOOL_CACHE:-/var/lib/census-cesspool}"
 # Counts written once a day by seed-switched.service from the private dump archive. Optional:
 # this script only validates and copies the last good result, it never opens an archive.
 SWITCHED_JSON="${SWITCHED_JSON:-/var/lib/seed-switched/switched-nodes.json}"
+# Rejected blocks and lost races, written hourly by rejected-fetch.service. Optional, same deal.
+REJECTED_JSON="${REJECTED_JSON:-/var/lib/census-rejected/rejected-blocks.json}"
 
 for _old in ACTIVATION ACTIVATION_END ENFORCING_MIN_VERSION ENFORCING_JSON; do
     eval "_v=\${$_old:-}"
@@ -330,7 +332,7 @@ PY
     # stable-list window rule), so one --self-test proves every consensus-sensitive path.
     # Requires the clone to be present.
     for _m in policy_model gen_releases gen_policy_history gen_spam_share gen_switched_nodes \
-              seed-stable knots-tags-fetch; do
+              rejected-fetch seed-stable knots-tags-fetch; do
         # seed-stable and knots-tags-fetch are installed on PATH on the seed host (that is
         # how the publish step below and the timer find them), so fall back to that when
         # they are not next to the shared modules.
@@ -810,6 +812,49 @@ PY
         "${SW_GOOD%?},\"who\":\"203.0.113.7:8333\"}" "$SW_GOOD"
     sw_case "a truncated result: previous file kept" "${SW_GOOD%????????}" "$SW_GOOD"
     sw_case "result gone again: previous file kept" MISSING "$SW_GOOD"
+
+    # ---- rejected-blocks.json is optional and gated the same way ---------------------
+    # And one more promise: a block that is already published survives a source without it.
+    echo "--- rejected-blocks.json through --no-git ---"
+    # <checked_ts> <blocks>: the file as the fetcher writes it
+    rj_doc() {
+        printf '%s' '{"checked_ts":'"$1"',"checked_height":986900,"since_height":973440,"source":"invalid chain tips listed by two public block explorers, checked hourly; each block decoded by this script","reasons":{"maturity45":{"label":"45-day maturity","text":"spent a mining reward less than 45 days old"}},"marks":[],"blocks":['"$2"'],"races":{"since_height":961640,"count":1,"waiting":0,"series":[{"day":"2026-10-29","n":1}]}}'
+    }
+    RJ_A='{"height":973543,"hash":"000000000000000005362588a4c6d83fdc12fcf34a1f5c42fa8aaa4d9f8960a2","ts":1790053395,"reason":"maturity45","reward_sats":312549520}'
+    RJ_B='{"height":973545,"hash":"0000000000000000ef2e56ff06e9628370587997e1413058587c1cc0233066da","ts":1790056068,"reason":"maturity45","reward_sats":312583046}'
+    rj_case() {  # <label> <source content, or MISSING> <wanted rejected-blocks.json, or MISSING>
+        rm -f "$gw/data.json" "$st_tmp/rj.json"
+        [ "$2" = "MISSING" ] || printf '%s\n' "$2" > "$st_tmp/rj.json"
+        _ok=1
+        CENSUS="$st_tmp/census.jsonl" WORK="$gw" POLICIES="$gw/policies.json" \
+            CESSPOOL_CACHE="$st_tmp/nocache" SWITCHED_JSON="$st_tmp/none" \
+            REJECTED_JSON="$st_tmp/rj.json" \
+            "$0" --no-git >/dev/null 2>&1 && [ -s "$gw/data.json" ] || _ok=0
+        # Compared as JSON: the gate prints it indented, one value to a line.
+        if [ "$3" = "MISSING" ]; then
+            [ ! -e "$gw/rejected-blocks.json" ] || _ok=0
+        else
+            printf '%s\n' "$3" | python3 -I -c 'import json, sys
+sys.exit(json.load(sys.stdin) != json.load(open(sys.argv[1])))' "$gw/rejected-blocks.json" || _ok=0
+        fi
+        [ ! -e "$gw/rejected-blocks.json.new" ] || _ok=0
+        if [ "$_ok" -eq 1 ]; then echo "ok    $1"; else echo "FAIL  $1"; rc=1; fi
+    }
+    rm -f "$gw/rejected-blocks.json"
+    RJ_1="$(rj_doc 1797741077 "$RJ_A")"
+    RJ_2="$(rj_doc 1797744677 "$RJ_A,$RJ_B")"
+    rj_case "no source yet: publishes without it"  MISSING "MISSING"
+    rj_case "a good source is published"           "$RJ_1" "$RJ_1"
+    rj_case "a new block is added"                 "$RJ_2" "$RJ_2"
+    rj_case "a published block is never dropped"   "$(rj_doc 1797744678 "$RJ_B")" \
+        "$(rj_doc 1797744678 "$RJ_A,$RJ_B")"
+    RJ_2="$(rj_doc 1797744678 "$RJ_A,$RJ_B")"
+    rj_case "an older check: previous file kept"   "$RJ_1" "$RJ_2"
+    rj_case "text from elsewhere: previous file kept" \
+        "$(rj_doc 1797748277 "${RJ_A%?},\"pool\":\"x\"}")" "$RJ_2"
+    rj_case "a truncated source: previous file kept" "${RJ_1%????????}" "$RJ_2"
+    rj_case "an empty source: previous file kept"  "" "$RJ_2"
+    rj_case "source gone again: previous file kept" MISSING "$RJ_2"
     exit $rc
 fi
 
@@ -1287,6 +1332,12 @@ if [ -f "$SWITCHED_JSON" ]; then
     gen_one gen_switched_nodes.py switched-nodes.json --check "$SWITCHED_JSON"
 fi
 
+# rejected-blocks.json: --check accepts numbers, hashes and our own fixed strings only, and keeps
+# every block that is already published. Missing or refused: the previous file stays.
+if [ -f "$REJECTED_JSON" ]; then
+    gen_one rejected-fetch.py rejected-blocks.json --check "$REJECTED_JSON" rejected-blocks.json
+fi
+
 # Stable-node list, for people running a curated fixed-list seed. Evidence for a
 # human to curate from, not a list to serve unexamined.
 DUMP="${DUMP:-/var/lib/dnsseed/dnsseed.dump}"
@@ -1333,7 +1384,8 @@ fi
 if [ "$NOGIT" -eq 1 ]; then
     echo "--no-git: generated in $WORK, nothing staged, committed or pushed"
     for _f in data.json history.json releases.json policy-history.json spam-share.json \
-              knots-releases.json switched-nodes.json stable-nodes.json seeds.txt; do
+              knots-releases.json switched-nodes.json rejected-blocks.json stable-nodes.json \
+              seeds.txt; do
         [ -f "$_f" ] && echo "  $_f  $(wc -c < "$_f") bytes"
     done
     exit 0
@@ -1367,7 +1419,7 @@ if [ -f stable-nodes.json ]; then
         || echo "could not stage stable-nodes.json, continuing without it" >&2
 fi
 for _f in releases.json policy-history.json spam-share.json knots-releases.json \
-          switched-nodes.json; do
+          switched-nodes.json rejected-blocks.json; do
     [ -f "$_f" ] && { git add -- "$_f" || echo "could not stage $_f, continuing without it" >&2; }
 done
 if [ -f seeds.txt ]; then

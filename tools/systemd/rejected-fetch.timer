@@ -1,0 +1,11 @@
+[Unit]
+Description=Find rejected blocks and lost races hourly, before seed-publish
+
+[Timer]
+# seed-publish runs at about :29.
+OnCalendar=*-*-* *:12:00 UTC
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
