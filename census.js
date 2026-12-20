@@ -2526,8 +2526,9 @@ function paintRejected() {
   $("rbCurNote").textContent = mine.length ? "last one " + utcLabel(mine[0].ts) : "none seen";
   const xbt = list => (list.reduce((t, b) => t + b.sats, 0) / 1e8).toFixed(2);
   $("rbXbt").textContent = xbt(mine);
-  $("rbXbtNote").textContent = (rest.length ? xbt(blocks) + " XBT across all " + fmt(blocks.length) +
-    " rejected blocks \u00b7 " : "") + "block reward plus fees";
+  $("rbXbtAll").textContent = xbt(blocks);
+  $("rbXbtAllNote").textContent = "running total across all " + fmt(blocks.length) +
+    " rejected blocks";
   $("rbAll").textContent = fmt(blocks.length);
   $("rbAllK").textContent = (blocks.length === 1 ? "block" : "blocks") +
     " rejected for any reason since block " + fmt(since);

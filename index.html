@@ -268,7 +268,7 @@ td.pace{font-size:12.5px;color:var(--text-2)}
 .donate-strip button:hover{opacity:.9}
 .donate-strip button.done{background:var(--ok)}
 @media (max-width:520px){ .donate-strip .ds-text{flex-basis:100%} }
-@media (max-width:520px){ .fig{padding:14px} .fig:last-child{grid-column:1/-1} }
+@media (max-width:520px){ .fig{padding:14px} .fig:last-child:nth-child(odd){grid-column:1/-1} }
 /* ---- software-share pie ---- */
 .vp-body{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px 32px;align-items:center}
 /* The box is sized before data.json lands, so drawing the pie never moves the page. */
@@ -414,9 +414,12 @@ td.pace{font-size:12.5px;color:var(--text-2)}
           <div class="k" id="rbCurK"></div><div class="note" id="rbCurNote"></div></div>
         <div class="fig"><div class="v num" id="rbXbt"></div>
           <div class="k">XBT in rewards missed on those blocks</div>
-          <div class="note" id="rbXbtNote"></div></div>
+          <div class="note">block reward plus fees</div></div>
         <div class="fig"><div class="v num" id="rbAll"></div>
           <div class="k" id="rbAllK"></div><div class="note" id="rbAllNote"></div></div>
+        <div class="fig"><div class="v num" id="rbXbtAll"></div>
+          <div class="k">XBT in rewards missed in total</div>
+          <div class="note" id="rbXbtAllNote"></div></div>
       </div>
       <div class="pc-legend" id="rbLegend" style="margin-top:18px"></div>
       <div class="chart-host" id="rbHost"></div>
