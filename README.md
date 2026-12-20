@@ -229,7 +229,7 @@ These are addresses, not people. A node that changed address when it switched is
 
 ### rejected-blocks.json
 
-Blocks that nodes enforcing the rules rejected. Checked hourly (`tools/rejected-fetch.py`); it was updated by hand until 2026-12-20. The file may be absent.
+Blocks that nodes enforcing the rules rejected. Checked hourly (`tools/rejected-fetch.py`); it was updated by hand until 2026-12-20. The file may be absent. The list of rejected blocks and the blocks themselves come from [mempool.guide](https://mempool.guide/) and [mempool.kilombino.com](https://mempool.kilombino.com/); the reasons and rewards are worked out by this census.
 
 This is a minimum count: a node only records the rejected blocks that reach it, so the real number can be higher. Blocks are never removed, and only a block with reason `unknown` can change later.
 
