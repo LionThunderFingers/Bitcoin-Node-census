@@ -1,6 +1,6 @@
 {
- "checked_ts": 1797764176,
- "checked_height": 986868,
+ "checked_ts": 1797765128,
+ "checked_height": 986869,
  "since_height": 973440,
  "source": "invalid chain tips listed by two public block explorers, checked hourly; each block decoded by the census",
  "reasons": {
@@ -279,6 +279,13 @@
    "ts": 1797721179,
    "reason": "maturity180",
    "reward_sats": 312609378
+  },
+  {
+   "height": 986869,
+   "hash": "00000000000000002fcd1e25a45f521aab1f5704d0fcffac789a5c1e238e6cce",
+   "ts": 1797764371,
+   "reason": "maturity180",
+   "reward_sats": 312710803
   }
  ]
 }
