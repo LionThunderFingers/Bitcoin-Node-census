@@ -1274,6 +1274,7 @@ def _run_self_test():
                                             "branchlen": 1, "status": "invalid"}
         check_("a flood of made-up invalid blocks: nothing published, few requests",
                (rows(fresh(w)[1]), len(w.log) < 60), ([], True))
+
         # --- seeding ---
         w, hsh = one((0, 1), False)
         seed = fresh(World())[1]
