@@ -2052,7 +2052,7 @@ function ssReadout(S, d, i) {
       const tl = el("ul", { class: "ty" });
       S.types.forEach((g, gi) => {
         tl.append(el("li", { class: g === "unknown" ? "unk" : "" }, ssTypeSwatch(S, g), el("b", null, ssP1(d.t[gi]) + "%"),
-          el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : "") + (d.tv ? " · " + ssVb(d.tv[gi]) : ""))));
+          el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : "") + (d.tv && d.tv[gi] > 0 ? " · " + ssVb(d.tv[gi]) : ""))));
       });
       parts.push(el("div", { class: "tt" }, "Spam share by kind, percent of the day's block weight" +
         (d.tv ? ", and block space used in virtual bytes (weight / 4)" : "")), tl,
@@ -2113,7 +2113,7 @@ function drawSpamHeadline(S) {
     S.types.forEach((g, gi) => {
       if (gi) line.append(" · ");
       const part = el("span", { class: g === "unknown" ? "ss-unk" : "" }, ssTypeLabel(g) + " " + ssP1(S.last24t[gi]) + "%" +
-        (S.last24tv ? " (" + ssVb(S.last24tv[gi]) + ")" : ""));
+        (S.last24tv && S.last24tv[gi] > 0 ? " (" + ssVb(S.last24tv[gi]) + ")" : ""));
       line.append(part);
     });
     nodes.push(line);
