@@ -32,7 +32,10 @@ sewage weight}), a day with EVERY block mapped gets `t`: each kind's share of th
 block weight in percent, in the order of the top-level `types` (up to 6 kinds by peak daily share,
 `unknown` always kept when present, the rest folded into "other", last). A day with any
 unmapped block has no `t` (partial coverage would understate). `last24h.t` works the same way.
-Without any maps `types` is [] and no `t` appears.
+Without any maps `types` is [] and no `t` appears. `tv` (additive) sits next to every `t`, under
+the same coverage rule and in the same order: each band's summed sewage weight / 4, i.e. the
+block space it used in virtual bytes, an integer rounded half up ("other" again takes every
+kind not named in `types`).
 
 Output (stdout): {source, grader_version, latest_block, last24h, first_partial, small_below,
 groups, types, days, releases, eras}. A missing or empty cache is not an error (days: []); an
@@ -273,18 +276,27 @@ def kind_bands(days):
     return keep
 
 
-def kind_shares(tw, total_weight, types):
-    """Each band's share of `total_weight` in percent (_pct), in `types` order; everything not
-    named in `types` goes to "other"."""
+def kind_band_weights(tw, types):
+    """Each band's summed sewage weight, in `types` order; everything not named in `types`
+    goes to "other"."""
     named = set(types)
     out = []
     for g in types:
         if g == "other":
-            v = sum(x for k, x in tw.items() if k not in named or k == "other")
+            out.append(sum(x for k, x in tw.items() if k not in named or k == "other"))
         else:
-            v = tw.get(g, 0)
-        out.append(_pct(v / total_weight))
+            out.append(tw.get(g, 0))
     return out
+
+
+def kind_shares(tw, total_weight, types):
+    """Each band's share of `total_weight` in percent (_pct), in `types` order."""
+    return [_pct(v / total_weight) for v in kind_band_weights(tw, types)]
+
+
+def kind_vbytes(tw, types):
+    """Each band's virtual bytes (weight / 4, rounded half up to an integer), in `types` order."""
+    return [(v + 2) // 4 for v in kind_band_weights(tw, types)]
 
 
 def _as_int(v):
@@ -574,6 +586,7 @@ def build(cache_dir, census_lines, releases=None, tags=None):
         tw = kind_weights(win)
         if tw is not None:
             out["last24h"]["t"] = kind_shares(tw, sum(b["weight"] for b in win), types)
+            out["last24h"]["tv"] = kind_vbytes(tw, types)
 
     days = []
     for d in range(first, last + 1):
@@ -583,6 +596,7 @@ def build(cache_dir, census_lines, releases=None, tags=None):
             row.update(w=_pct(_weighted(bs)), m=_pct(_mean(bs)), n=len(bs))
             if types and dtw[d] is not None:
                 row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
+                row["tv"] = kind_vbytes(dtw[d], types)
         else:
             row["n"] = 0
         def _fold(counts):
@@ -1113,13 +1127,20 @@ def _run_self_test():
             check("t values (shares of 2000 weight)", r["t"],
                   [_pct(260 / 2000), _pct(140 / 2000), _pct(60 / 2000), _pct(50 / 2000), _pct(40 / 2000),
                    _pct(5 / 2000), _pct((20 + 15 + 10) / 2000)])
+            check("tv values (weight / 4)", r["tv"], [65, 35, 15, 13, 10, 1, 11])
+            check("tv only where t is", [("tv" in r) == ("t" in r) for r in out["days"]], [True] * 4)
+            check("tv matches t * day weight / 4",
+                  all(abs(v - p / 100 * 2000 / 4) <= 0.5 + 0.05 / 100 * 2000 / 4
+                      for v, p in zip(r["tv"], r["t"])), True)
             check("last24h without maps has no t", "t" in out["last24h"], False)
+            check("last24h without maps has no tv", "tv" in out["last24h"], False)
             # no maps at all
             plain = [{k: v for k, v in b.items() if k != "sewage_by_kind"} for b in bl]
             write_batch(d, 0, plain, lo=0, hi=999)
             o2 = build(d, [], None, TAGS)
             check("no maps -> types []", o2["types"], [])
             check("no maps -> no t anywhere", any("t" in r for r in o2["days"]) or "t" in o2["last24h"], False)
+            check("no maps -> no tv anywhere", any("tv" in r for r in o2["days"]) or "tv" in o2["last24h"], False)
             # only the last two complete days have maps, newest block mapped: last24h.t present
             part = [dict(b) for b in plain]
             for b in part:
@@ -1129,6 +1150,7 @@ def _run_self_test():
             o3 = build(d, [], None, TAGS)
             check("recent-only maps: one type", o3["types"], ["x_type"])
             check("recent-only maps: last24h.t present", o3["last24h"].get("t"), [_pct(200 / 3000)])
+            check("recent-only maps: last24h.tv", o3["last24h"].get("tv"), [50])
             check("recent-only maps: older days plain", [("t" in r) for r in o3["days"]],
                   [False, False, False, True])
             # a type id invalid -> map dropped for that block -> day without t
@@ -1139,6 +1161,7 @@ def _run_self_test():
             write_batch(d, 0, bad, lo=0, hi=999)
             o4 = build(d, [], None, TAGS)
             check("invalid map -> day loses t", [("t" in r) for r in o4["days"]][3], False)
+            check("invalid map -> day loses tv", "tv" in o4["days"][3], False)
             check("invalid map -> block still counted", o4["days"][3]["n"], 2)
             ov = [dict(b) for b in part]
             ov[-3]["sewage_by_kind"] = {"x_type": 2000}                  # > block weight
@@ -1154,6 +1177,8 @@ def _run_self_test():
                   ["p", "q", "r", "s", "t", "unknown", "other"])
             row = o5["days"][0]
             check("folded other share", row["t"][-1], _pct(2 * (10 + 4) / 2000))
+            check("folded other vbytes", row["tv"][-1], 7)
+            check("tv rounds half up", kind_vbytes({"a": 2, "b": 6, "c": 5}, ["a", "b", "c"]), [1, 2, 1])
             # peak beats total: 'spike' is tiny in total (one day) but has the highest single-day share
             sp = [dict(b) for b in plain]
             for b in sp:

@@ -1507,6 +1507,13 @@ const ssLabel = s => MONTHS[+s.slice(5, 7) - 1] + " " + (+s.slice(8));
 const ssP1 = v => v.toFixed(1);
 const ssGroupLabel = g => g === "other" ? "other (renamed builds)" : g;
 const ssTypeLabel = g => g === "other" ? "other kinds" : g.replace(/[-_]/g, " ");
+// Virtual bytes, decimal units: vB under 1,000, then vKB, then vMB (one decimal).
+const ssVb = v => {
+  if (v < 1000) return fmt(Math.round(v)) + "\u00a0vB";
+  const k = Math.round(v / 100) / 10;
+  if (k < 1000) return k.toFixed(1) + "\u00a0vKB";
+  return (Math.round(v / 1e5) / 10).toFixed(1) + "\u00a0vMB";
+};
 
 function renderSpamShare(d) {
   const sec = $("spamShareSection");
@@ -1526,6 +1533,12 @@ function renderSpamShare(d) {
   const tArr = v => {
     if (!types.length || !Array.isArray(v) || v.length !== types.length) return null;
     const a = v.map(pct);
+    return a.every(x => x !== null) ? a : null;
+  };
+  // tv (optional): each kind's amount in virtual bytes, same order as t; only kept beside a t.
+  const tvArr = (v, t) => {
+    if (!t || !Array.isArray(v) || v.length !== types.length) return null;
+    const a = v.map(x => { const y = numOr(x, null); return y !== null && y >= 0 && y <= 1e9 ? y : null; });
     return a.every(x => x !== null) ? a : null;
   };
 
@@ -1549,18 +1562,19 @@ function renderSpamShare(d) {
     };
     const pos = v => { const x = numOr(v, null); return x !== null && x > 0 ? x : null; };
     const sRecent = shares(r.s2), sGood = shares(r.s);
+    const t = n > 0 && w !== null ? tArr(r.t) : null;
     rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0,
                    sRecent, sGood, cRecent: sRecent ? pos(r.c2) : null,
                    cGood: sGood ? pos(r.c) : null,
-                   t: n > 0 && w !== null ? tArr(r.t) : null });
+                   t, tv: tvArr(r.tv, t) });
   }
   const keys = [...rows.keys()].sort((a, b) => a - b);
   const days = [];
   if (groups.length && keys.length && keys[keys.length - 1] - keys[0] < 3000) {
     for (let k = keys[0]; k <= keys[keys.length - 1]; k++) {
       const r = rows.get(k) || { w: null, m: null, n: 0, sRecent: null, sGood: null,
-                                 cRecent: null, cGood: null, t: null };
-      days.push({ date: ssIso(k), ts: k * 86400, w: r.w, m: r.m, n: r.n, t: r.t,
+                                 cRecent: null, cGood: null, t: null, tv: null };
+      days.push({ date: ssIso(k), ts: k * 86400, w: r.w, m: r.m, n: r.n, t: r.t, tv: r.tv,
                   sRecent: r.sRecent, sGood: r.sGood, cRecent: r.cRecent, cGood: r.cGood });
     }
   }
@@ -1617,8 +1631,9 @@ function renderSpamShare(d) {
       });
     }
   }
-  let last24t = null;
-  if (haveTypes && obj(d.last24h)) last24t = tArr(d.last24h.t);
+  let last24t = null, last24tv = null;
+  if (haveTypes && obj(d.last24h)) { last24t = tArr(d.last24h.t); last24tv = tvArr(d.last24h.tv, last24t); }
+  const haveTv = haveTypes && (!!last24tv || days.some(x => x.tv));
   const gv = typeof d.grader_version === "string" && /^[A-Za-z0-9.+_-]{1,64}$/.test(d.grader_version)
     ? d.grader_version : null;
   const lb = obj(d.latest_block) ? d.latest_block : null;
@@ -1641,7 +1656,7 @@ function renderSpamShare(d) {
   })();
   SPAM_SERIES = {
     days, idx, groups: haveChart ? groups : [], markers, eras, haveChart,
-    types: haveTypes ? types : [], newTypes, last24t, switchIdx, lastBasis,
+    types: haveTypes ? types : [], newTypes, last24t, last24tv, haveTv, switchIdx, lastBasis,
     smallBelow, spamBasis,
     grader: gv, last24: obj(d.last24h) ? frac(d.last24h.share) : null,
     btime: btime !== null && btime > 0 ? btime : null,
@@ -1978,7 +1993,8 @@ function drawSpamChart() {
   const tnote = !S.types.length ? "" :
     "Spam is split by kind where cesspool.lol names it; unknown (red) is spam it has no kind for, so a jump there, or a kind that was never seen before, is the first sign of a new spam method." +
     (S.newTypes.length ? " New in the last 7 days: " + S.newTypes.map(ssTypeLabel).join(", ") + "." : "") +
-    " Days without a split show the plain line. ";
+    " Days without a split show the plain line. " +
+    (S.haveTv ? "Amounts by kind are in virtual bytes (block weight / 4), the block space used; the bytes on disk can be up to 4x higher for witness data. " : "");
   $("ssHint").textContent = tnote + (bits.length ?bits.join(" and ") + (thin
     ? ", so both are thin bands at the very top of the stack, drawn with their own colour outline. "
     : ". ") : "") + "Exact values are in the readout." +
@@ -2036,9 +2052,10 @@ function ssReadout(S, d, i) {
       const tl = el("ul", { class: "ty" });
       S.types.forEach((g, gi) => {
         tl.append(el("li", { class: g === "unknown" ? "unk" : "" }, ssTypeSwatch(S, g), el("b", null, ssP1(d.t[gi]) + "%"),
-          el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : ""))));
+          el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : "") + (d.tv ? " · " + ssVb(d.tv[gi]) : ""))));
       });
-      parts.push(el("div", { class: "tt" }, "Spam share by kind, percent of the day's block weight"), tl,
+      parts.push(el("div", { class: "tt" }, "Spam share by kind, percent of the day's block weight" +
+        (d.tv ? ", and block space used in virtual bytes (weight / 4)" : "")), tl,
         el("div", { class: "tt" }, "Node versions"));
     }
   }
@@ -2095,7 +2112,8 @@ function drawSpamHeadline(S) {
     const line = el("span", { class: "ss-src" }, "Last 24 h by kind: ");
     S.types.forEach((g, gi) => {
       if (gi) line.append(" · ");
-      const part = el("span", { class: g === "unknown" ? "ss-unk" : "" }, ssTypeLabel(g) + " " + ssP1(S.last24t[gi]) + "%");
+      const part = el("span", { class: g === "unknown" ? "ss-unk" : "" }, ssTypeLabel(g) + " " + ssP1(S.last24t[gi]) + "%" +
+        (S.last24tv ? " (" + ssVb(S.last24tv[gi]) + ")" : ""));
       line.append(part);
     });
     nodes.push(line);
