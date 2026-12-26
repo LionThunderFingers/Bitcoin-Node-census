@@ -143,12 +143,14 @@ clone of this repo, so a push here cannot change what runs on the host.
   - *Editing by hand.* `seed-publish` merges the result into the published file: blocks, reason
     texts and marks already there win, so an edit pushed to the repo stays. To remove a block, take
     it out of the published file and out of `state.json` and `rejected-blocks.json` on the host.
-  - *early_txids.* A maturity block lists its early spends, from the coinbases already looked up
-    (no extra requests), so it can miss some. Blocks published before that get it once with
-    `rejected-fetch.py --dir /var/lib/census-rejected --backfill-txids` (timer stopped, as
-    `census-fetch`): one raw block each, a short scan only when nothing known matches. Safe to
-    run again; it never changes another field. The merge adds the list to a published block that
-    has none, and never changes one that is there.
+  - *early_txids.* A maturity block lists its early spends: first from coinbases already looked up,
+    then the parent of every other transaction's first input (CHUNK at a time, within the run's
+    cap, carried on over runs in `state.json` "early"; 30 runs without progress and it stops).
+    `early_txids_complete` turns true when that pass is through. Blocks published before that get
+    both once with `rejected-fetch.py --dir /var/lib/census-rejected --backfill-txids` (timer
+    stopped, as `census-fetch`): one raw block each, a short scan only if nothing known matches,
+    then the same pass; what is left the hourly run carries on. Safe to run again; it never
+    changes another field. The merge lets a list be added or grow, and complete go false to true.
   - If the publish says "rejected-blocks.json generation failed", the reason is printed by
     `rejected-fetch.py --check /var/lib/census-rejected/rejected-blocks.json /var/lib/census-site/rejected-blocks.json`.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
