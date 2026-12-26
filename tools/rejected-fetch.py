@@ -25,8 +25,10 @@ explorers publish (a getchaintips list each), and checks every new invalid block
   rule, in block order. It starts from the coinbases already known, then the parent of every
   other transaction's first input is looked up, CHUNK at a time within the run's cap, carried on
   over runs. early_txids_complete says whether that pass got through every first input (not
-  every input). Old blocks get both from --backfill-txids. The gate lets a list be added or grow,
-  and complete only go from false to true; nothing else about a published block changes.
+  every input). The list is the first MAX_EARLY in block order of all spends found (the state
+  keeps them all while checking). Old blocks get both from --backfill-txids. The gate lets a list
+  be added or grow, a full list replace another, and complete only go from false to true; nothing
+  else about a published block changes.
 
 Only numbers, hashes and the fixed strings below are ever written; no text from a site is, in the
 output or in the log. If neither site answers, the files are left alone and the exit code is 0.
@@ -78,6 +80,7 @@ MAX_PENDING = 300
 MAX_TRIES, QUICK_TRIES = 30, 6                 # hourly at first, then daily, then give up
 MAX_BRANCH = 10
 MAX_EARLY = 100                                # early_txids listed per block, at most
+MAX_FOUND = 5000                               # early spends kept in the state while checking
 MATURITY = ("maturity45", "maturity180")
 STUCK = 6 * 3600                               # a site whose tip stands still this long is ignored
 CHUNK = 30
@@ -509,9 +512,11 @@ def find_violation(net, block, entry, coinbases):
             heights = list(pool.map(lambda x: parent_height(net, x[1], x[0] % 2), enumerate(txids)))
         missing = []
         # Every coinbase fetched is kept, also those after the one that settles it: early_spends
-        # then finds more of the block's early spends at no cost.
+        # then finds more of the block's early spends at no cost. Not from a part cut off by the
+        # cap: which of its requests were answered depends on thread timing.
+        cut = None in heights and net.stuck()
         for txid, height in zip(txids, heights):
-            if height:
+            if height and not cut:
                 coinbases[txid] = height
         for txid, height in zip(txids, heights):
             if height is None:
@@ -523,6 +528,7 @@ def find_violation(net, block, entry, coinbases):
                     missing.append(txid)
                     continue
                 if rule:
+                    coinbases[txid] = height
                     return rule, missing
         return None, missing
 
@@ -552,9 +558,9 @@ def find_violation(net, block, entry, coinbases):
     return "none" if at == len(order) and not entry["missing"] else None
 
 
-def early_spends(net, block, rule, coinbases):
+def early_spends(net, block, rule, coinbases, cap=MAX_EARLY):
     """Txids of the block's transactions that spend a coinbase known to break `rule` in it, in
-    block order, at most MAX_EARLY. Only coinbases already in `coinbases` (or the block's own) are
+    block order, at most `cap`. Only coinbases already in `coinbases` (or the block's own) are
     looked at, so some can be missed; after find_violation found `rule`, at least one is listed."""
     verdict = {}
 
@@ -572,62 +578,53 @@ def early_spends(net, block, rule, coinbases):
     for txid, spent in zip(block["ids"], block["txs"]):
         if any(breaks(t) for t, _ in spent):
             out.append(txid)
-            if len(out) == MAX_EARLY:
+            if len(out) == cap:
                 break
     return out
 
 
-def early_pass(net, block, rule, coinbases, ent, known=()):
-    """The block's early spends after looking up the first input's parent of every transaction
-    not listed yet: (txids, finished). `ent` ({next, missing}) carries an unfinished pass to the
-    next run. Parents inside the block, and those of listed transactions, are not asked for."""
+def early_pass(net, block, rule, coinbases, ent):
+    """Look up the first input's parent of every transaction: (every early spend found so far, in
+    block order, finished). `ent` ({next, missing, found}) carries an unfinished pass to the next
+    run. Parents inside the block, or already known as coinbases, are not asked for. A part cut
+    off by the cap is thrown away and asked again, so what is found does not depend on which
+    requests got through first."""
     inside = set(block["ids"]) | {block["coinbase"]}
     firsts = list(dict.fromkeys(spent[0][0] for spent in block["txs"]
                                 if spent[0][0] not in inside))
-    listed = set(early_spends(net, block, rule, coinbases)) | set(known)
-    users = {}
-    for txid, spent in zip(block["ids"], block["txs"]):
-        users.setdefault(spent[0][0], []).append(txid)
-
-    def wanted(txids):
-        return [t for t in txids
-                if t not in coinbases and not all(u in listed for u in users.get(t, []))]
+    found = set(ent.get("found", [])) | set(early_spends(net, block, rule, coinbases, MAX_FOUND))
     at = min(ent.get("next", 0), len(firsts))
     again, missing = list(ent.get("missing", [])), []
     while again or at < len(firsts):
         part = again[:CHUNK] or firsts[at:at + CHUNK]
-        ask = wanted(part)
-        gone = []
+        ask = [t for t in part if t not in coinbases]
+        heights = []
         if ask:
             with ThreadPoolExecutor(WORKERS) as pool:
                 heights = list(pool.map(lambda x: parent_height(net, x[1], x[0] % 2),
                                         enumerate(ask)))
-            for txid, height in zip(ask, heights):
-                if height is None:
-                    gone.append(txid)
-                elif height:
-                    coinbases[txid] = height
-            listed = set(early_spends(net, block, rule, coinbases)) | set(known)
+        gone = [t for t, h in zip(ask, heights) if h is None]
         if gone and net.stuck():
             break                              # redo this part next time
+        for txid, height in zip(ask, heights):
+            if height:
+                coinbases[txid] = height
+        found |= set(early_spends(net, block, rule, coinbases, MAX_FOUND))
         missing += gone
         if again:
             again = again[CHUNK:]
         else:
             at += len(part)
-    ent["next"], ent["missing"] = at, missing + again
-    return early_spends(net, block, rule, coinbases), at == len(firsts) and not ent["missing"]
+    found = [t for t in block["ids"] if t in found][:MAX_FOUND]
+    ent["next"], ent["missing"], ent["found"] = at, missing + again, found
+    return found, at == len(firsts) and not ent["missing"]
 
 
-def grow(old, new, ids):
-    """Every txid of old, then those of new in block order while there is room for MAX_EARLY,
-    all in block order (ids). A list only ever grows."""
-    have = set(old)
-    for t in new:
-        if len(have) >= MAX_EARLY:
-            break
-        have.add(t)
-    return [t for t in ids if t in have] if have - set(old) else list(old)
+def first_early(ids, *lists):
+    """The txids in any of the lists, the first MAX_EARLY of them in block order (ids). The same
+    spends give the same list, whatever order they were found in."""
+    have = set().union(*lists)
+    return [t for t in ids if t in have][:MAX_EARLY]
 
 
 def advance(net, st, row, block):
@@ -637,9 +634,8 @@ def advance(net, st, row, block):
     ent = st["early"].setdefault(hsh, {"next": 0, "missing": [], "tries": 0})
     was = (ent.get("next", 0), len(ent.get("missing", [])))
     if block is not None:
-        early, done = early_pass(net, block, row["reason"], st["coinbases"], ent,
-                                 row.get("early_txids", []))
-        row["early_txids"] = grow(row.get("early_txids", []), early, block["ids"])
+        early, done = early_pass(net, block, row["reason"], st["coinbases"], ent)
+        row["early_txids"] = first_early(block["ids"], row.get("early_txids", []), early)
         if not row["early_txids"]:
             row.pop("early_txids")
             row.pop("early_txids_complete", None)
@@ -813,7 +809,7 @@ def merge(new, old):
     """`new` with everything already published kept. What is edited by hand in the published
     file wins, except that "unknown" gives way to a reason, a missing reward is filled in, and
     early_txids (same reason) may be added or grow, with early_txids_complete only going from
-    false to true."""
+    false to true. A full list (MAX_EARLY) may replace one it does not contain."""
     need(new["checked_ts"] >= old["checked_ts"], "checked_ts: older than the published one")
     blocks = {b["hash"]: b for b in new["blocks"]}
     for b in old["blocks"]:
@@ -822,8 +818,11 @@ def merge(new, old):
             continue
         if mine and "reward_sats" in mine and "reward_sats" not in b:
             b = dict(b, reward_sats=mine["reward_sats"])
+        # A full list may replace another: it is the first MAX_EARLY in block order, and an
+        # earlier one may have been built from fewer spends.
         if mine and "early_txids" in mine and mine["reason"] == b["reason"] and (
-                set(b.get("early_txids", [])) <= set(mine["early_txids"])
+                (set(b.get("early_txids", [])) <= set(mine["early_txids"])
+                 or len(mine["early_txids"]) == MAX_EARLY)
                 and mine.get("early_txids_complete", False) >= b.get("early_txids_complete", False)):
             b = {k: v for k, v in b.items() if not k.startswith("early_txids")}
             b.update((k, v) for k, v in mine.items() if k.startswith("early_txids"))
@@ -1620,9 +1619,9 @@ def _run_self_test():
         w.add(block(985200, [e4, e2, e1], salt=b"again"), 985200)
         before = len(w.log)
         _, doc = go(folder, w, NOW + 3600)
-        check_("repeat plus a new spend: the new one is found too, one parent asked",
+        check_("repeat plus a new spend: the new one is found too, two first parents asked",
                (early_of(doc, 985200), sum("/api/tx/" in u for u in w.log[before:])),
-               (([e4[0], e2[0], e1[0]], True), 1))
+               (([e4[0], e2[0], e1[0]], True), 2))
         e6 = tx([(w.plain(10), 0), (w.coin(980020), 0)])
         w.add(block(985050, [e6, e1], salt=b"second"), 985050)
         _, doc = go(folder, w, NOW + 3700)
@@ -1647,13 +1646,39 @@ def _run_self_test():
                 break
         check_("a big block: incomplete at first, complete after a few runs",
                (steps[0][1], steps[-1][1], 2 < len(steps) < 8), (False, True, True))
-        check_("  the list only grows, and the gate passes every step",
-               all(set(x[0]) <= set(y[0]) for x, y in zip(steps, steps[1:])), True)
-        order = [t for t, _ in lots + [many]]
-        check_("  capped at %d, all early spends, in block order" % MAX_EARLY,
-               (len(steps[-1][0]), steps[-1][0] == sorted(steps[-1][0], key=order.index)),
-               (MAX_EARLY, True))
+        check_("  the list grows (or, when full, moves to earlier txids), the gate passes every step",
+               all(set(x[0]) <= set(y[0]) or len(y[0]) == MAX_EARLY
+                   for x, y in zip(steps, steps[1:])), True)
+        check_("  capped at %d: the first ones in block order" % MAX_EARLY,
+               steps[-1][0], [t for t, _ in lots[:MAX_EARLY]])
         full = doc
+
+        # The same list whatever order the spends are found in: threads answered in random order.
+        import random
+        rng = random.Random(7)
+
+        def big_world(jitter):
+            v = World()
+            mine = [tx([(v.coin(981000 + i), 0)]) for i in range(MAX_EARLY + 20)]
+            mine.append(tx([(v.coin(980010 + i), 0) for i in range(3)]))
+            v.add(block(985300, mine, salt=b"lots"), 985300)
+
+            def call(url, cap):
+                if jitter:
+                    time.sleep(rng.random() / 500)
+                return v(url, cap)
+            return call, [t for t, _ in mine[:MAX_EARLY]]
+        got = []
+        for jitter in (False, True, True, True):
+            call, first = big_world(jitter)
+            vf = next(dirs)
+            for i in range(15):
+                _, vd = go(vf, call, NOW + i * 3600, cap=50, **({"empty": True} if not i else {}))
+                if early_of(vd, 985300)[1]:
+                    break
+            got.append(early_of(vd, 985300))
+        check_("  threads answering in random order give the same first %d" % MAX_EARLY,
+               got, [(first, True)] * 4)
 
         # --- backfill: old blocks get early_txids, nothing else changes ---
         bare = json.loads(dump(full))
@@ -1684,9 +1709,10 @@ def _run_self_test():
         while any(b.get("early_txids_complete") is False for b in prev["blocks"]) and n < 20:
             _, nxt = backfill(w, cap=60)
             grew &= all(set(x.get("early_txids", [])) <= set(y.get("early_txids", []))
+                        or len(y.get("early_txids", [])) == MAX_EARLY
                         for x, y in zip(prev["blocks"], nxt["blocks"]))
             prev, n = nxt, n + 1
-        check_("backfill run again until done: lists only grow, same result as the hourly run",
+        check_("backfill run again until done: lists grow, same result as the hourly run",
                (grew, prev), (True, want))
         whole = open(os.path.join(bf, OUT_NAME), "rb").read()
         before = len(w.log)
@@ -1743,6 +1769,19 @@ def _run_self_test():
         check_("a list that lost a txid does not replace the published one",
                gate2(short, at(want, 985300, early_txids=big[5:15], early_txids_complete=False)),
                at(want, 985300, early_txids=big[5:15], early_txids_complete=False))
+        wrong = at(want, 985300, early_txids=big[:90] + [t for t, _ in lots[MAX_EARLY:MAX_EARLY + 10]],
+                   early_txids_complete=True)
+        check_("a published wrong %d (complete) gives way to the first %d in block order"
+               % (MAX_EARLY, MAX_EARLY), gate2(want, wrong), want)
+        write_atomic(os.path.join(bf, STATE_NAME), "")
+        fixed = at(want, 985300)
+        fixed["blocks"] = [b_ for b_ in fixed["blocks"] if b_["height"] != 984000]
+        part = at(wrong, 985300, early_txids_complete=False)
+        part["blocks"] = [b_ for b_ in part["blocks"] if b_["height"] != 984000]
+        write_atomic(os.path.join(bf, OUT_NAME), dump(part))
+        _, got = backfill(w)
+        check_("backfill turns a wrong %d into the first %d in block order" % (MAX_EARLY, MAX_EARLY),
+               got["blocks"], fixed["blocks"])
         for label, kw in (("an empty list", {"early_txids": []}), ("a string", {"early_txids": "ab" * 32}),
                           ("null", {"early_txids": NULL}), ("a null entry", {"early_txids": [None]}),
                           ("upper case", {"early_txids": ["AB" * 32]}),

@@ -150,7 +150,9 @@ clone of this repo, so a push here cannot change what runs on the host.
     both once with `rejected-fetch.py --dir /var/lib/census-rejected --backfill-txids` (timer
     stopped, as `census-fetch`): one raw block each, a short scan only if nothing known matches,
     then the same pass; what is left the hourly run carries on. Safe to run again; it never
-    changes another field. The merge lets a list be added or grow, and complete go false to true.
+    changes another field. The list is the first 100 in block order of all early spends found (the state keeps them all
+    while checking), so it does not depend on the order they were found in. The merge lets a list
+    be added or grow, a full list of 100 replace another, and complete go false to true.
   - If the publish says "rejected-blocks.json generation failed", the reason is printed by
     `rejected-fetch.py --check /var/lib/census-rejected/rejected-blocks.json /var/lib/census-site/rejected-blocks.json`.
 - `seed-stable.py` lists consistently reachable nodes (`stable-nodes.json`).
