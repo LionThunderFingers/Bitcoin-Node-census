@@ -21,6 +21,10 @@ explorers publish (a getchaintips list each), and checks every new invalid block
   publish only the blocks in which we found a violation.
 * A published block is never dropped, and only "unknown" ever changes (to the real reason). A
   block without a decoded body has no reward_sats: the key is left out, never 0.
+* A maturity block also gets early_txids: its transactions that spend a coinbase breaking that
+  rule, in block order. Only coinbases already known (the one that settled it, and earlier ones
+  kept in the state) are looked at, so the list has at least one and may miss some. Old blocks
+  get it from --backfill-txids; the gate lets it be added to a published block, never changed.
 
 Only numbers, hashes and the fixed strings below are ever written; no text from a site is, in the
 output or in the log. If neither site answers, the files are left alone and the exit code is 0.
@@ -29,6 +33,9 @@ output or in the log. If neither site answers, the files are left alone and the 
                                          rejected-blocks.json. The first run needs the published
                                          file, in DIR or as --seed.
   rejected-fetch.py --check FILE [PUBLISHED]   validate, merge so nothing published is lost, print
+  rejected-fetch.py [--dir DIR] --backfill-txids   once: add early_txids to published maturity
+                                         blocks that lack it (one raw block each, more only if no
+                                         known coinbase gives one). Safe to run again.
   rejected-fetch.py --self-test
 """
 import hashlib
@@ -66,6 +73,8 @@ MAX_BLOCKS = 8                                 # looked at per run
 MAX_PENDING = 300
 MAX_TRIES, QUICK_TRIES = 30, 6                 # hourly at first, then daily, then give up
 MAX_BRANCH = 10
+MAX_EARLY = 100                                # early_txids listed per block, at most
+MATURITY = ("maturity45", "maturity180")
 STUCK = 6 * 3600                               # a site whose tip stands still this long is ignored
 CHUNK = 30
 
@@ -231,7 +240,9 @@ def merkle_root(txids):
 
 
 def parse_block(raw, want):
-    """{ts, height, reward, coinbase, txs: [[(txid, n) spent]]}, or ValueError."""
+    """{ts, height, reward, coinbase, txs: [[(txid, n) spent]], ids: [txid]}, or ValueError.
+
+    txs and ids leave out the coinbase and are in block order, ids[i] being the txid of txs[i]."""
     try:
         head = parse_header(raw)
         need(head["hash"] == want, "block hash")
@@ -253,7 +264,7 @@ def parse_block(raw, want):
     need(len(set(ids)) == len(ids), "block: repeated transaction")
     need(merkle_root(ids) == head["root"], "merkle root")
     return {"ts": head["ts"], "height": head["height"], "reward": reward, "coinbase": ids[0],
-            "txs": txs}
+            "txs": txs, "ids": ids[1:]}
 
 
 # ---- network ---------------------------------------------------------------------------------
@@ -493,11 +504,15 @@ def find_violation(net, block, entry, coinbases):
         with ThreadPoolExecutor(WORKERS) as pool:
             heights = list(pool.map(lambda x: parent_height(net, x[1], x[0] % 2), enumerate(txids)))
         missing = []
+        # Every coinbase fetched is kept, also those after the one that settles it: early_spends
+        # then finds more of the block's early spends at no cost.
+        for txid, height in zip(txids, heights):
+            if height:
+                coinbases[txid] = height
         for txid, height in zip(txids, heights):
             if height is None:
                 missing.append(txid)
             elif height:
-                coinbases[txid] = height
                 try:
                     rule = broken_rule(net, block, height)
                 except LookupError:
@@ -531,6 +546,31 @@ def find_violation(net, block, entry, coinbases):
             at += len(part)
     entry["next"], entry["missing"] = at, missing + again
     return "none" if at == len(order) and not entry["missing"] else None
+
+
+def early_spends(net, block, rule, coinbases):
+    """Txids of the block's transactions that spend a coinbase known to break `rule` in it, in
+    block order, at most MAX_EARLY. Only coinbases already in `coinbases` (or the block's own) are
+    looked at, so some can be missed; after find_violation found `rule`, at least one is listed."""
+    verdict = {}
+
+    def breaks(txid):
+        coin = block["height"] if txid == block["coinbase"] else coinbases.get(txid)
+        if not coin:
+            return False
+        if coin not in verdict:
+            try:
+                verdict[coin] = broken_rule(net, block, coin) == rule
+            except LookupError:
+                verdict[coin] = False
+        return verdict[coin]
+    out = []
+    for txid, spent in zip(block["ids"], block["txs"]):
+        if any(breaks(t) for t, _ in spent):
+            out.append(txid)
+            if len(out) == MAX_EARLY:
+                break
+    return out
 
 
 # ---- state -----------------------------------------------------------------------------------
@@ -636,18 +676,23 @@ def validate(d, now=None):
     need(isinstance(d["blocks"], list), "blocks")
     seen = set()
     for b in d["blocks"]:
-        need(isinstance(b, dict)
-             and set(b) - {"reward_sats"} == {"height", "hash", "ts", "reason"}, "block keys")
+        need(isinstance(b, dict) and set(b) - {"reward_sats", "early_txids"}
+             == {"height", "hash", "ts", "reason"}, "block keys")
         need(is_int(b["height"], d["since_height"], MAX_HEIGHT) and is_hash(b["hash"])
              and b["hash"] not in seen and is_int(b["ts"], FORK_TS, late)
              and isinstance(b["reason"], str) and b["reason"] in d["reasons"]
              and is_int(b.get("reward_sats", 0), 0, MAX_REWARD), "block")
+        early = b.get("early_txids", [b["hash"]])
+        need(isinstance(early, list) and 0 < len(early) <= MAX_EARLY
+             and all(is_hash(t) for t in early) and len(set(early)) == len(early)
+             and ("early_txids" not in b or b["reason"].startswith("maturity")), "early_txids")
         seen.add(b["hash"])
 
 
 def merge(new, old):
     """`new` with everything already published kept. What is edited by hand in the published
-    file wins, except that "unknown" gives way to a reason and a missing reward is filled in."""
+    file wins, except that "unknown" gives way to a reason, and a missing reward or missing
+    early_txids (for the same reason) are filled in."""
     need(new["checked_ts"] >= old["checked_ts"], "checked_ts: older than the published one")
     blocks = {b["hash"]: b for b in new["blocks"]}
     for b in old["blocks"]:
@@ -656,6 +701,9 @@ def merge(new, old):
             continue
         if mine and "reward_sats" in mine and "reward_sats" not in b:
             b = dict(b, reward_sats=mine["reward_sats"])
+        if (mine and "early_txids" in mine and "early_txids" not in b
+                and mine["reason"] == b["reason"]):
+            b = dict(b, early_txids=mine["early_txids"])
         blocks[b["hash"]] = b
     out = dict(new, reasons={**new["reasons"], **old["reasons"]}, marks=old["marks"],
                blocks=sorted(blocks.values(), key=lambda b: b["height"]))
@@ -802,6 +850,8 @@ def look_into(net, st, hsh, e, now):
             log("block %d %s: claims an impossible reward, left out" % (e["height"], hsh))
     was = e.get("next", 0)
     e["reason"] = find_violation(net, block, e, st["coinbases"])
+    if e["reason"] in MATURITY:
+        e["early"] = early_spends(net, block, e["reason"], st["coinbases"])
     if e["reason"] == "none":
         log("block %d %s: every input checked, no rule we know was broken" % (e["height"], hsh))
     elif not e["reason"] and not (net.spent() and e["next"] > was):
@@ -814,6 +864,8 @@ def publish(st, hsh, e):
     row = {"height": e["height"], "hash": hsh, "ts": e["ts"], "reason": reason}
     if e["reward"] is not None:
         row["reward_sats"] = e["reward"]
+    if reason in MATURITY and e.get("early"):
+        row["early_txids"] = e["early"]
     at = next((i for i, b in enumerate(st["blocks"]) if b["hash"] == hsh), None)
     if at is None:
         st["blocks"].append(row)
@@ -883,6 +935,49 @@ def run(folder, net=None, now=None, seed=None, empty=False):
     write_atomic(os.path.join(folder, OUT_NAME), dump(doc))
     log("%d rejected blocks, %d waiting, block %d, %d requests"
         % (len(doc["blocks"]), len(st["pending"]), doc["checked_height"], net.used))
+    return 0
+
+
+def backfill_txids(folder, net=None, now=None):
+    """Add early_txids to published maturity blocks that have none. Nothing else changes: a block
+    whose rule cannot be confirmed again, or whose raw block cannot be had, is left as it is and
+    tried again on the next call. One raw block per block; parents only when no known coinbase
+    gives an early spend, and then only until the first one is found, within the run's cap."""
+    net, now = net or Net(), int(now or time.time())
+    st = load_state(folder, None, False, now)
+
+    def save():
+        write_atomic(os.path.join(folder, STATE_NAME), json.dumps(st, separators=(",", ":")) + "\n")
+
+    todo = sorted((b for b in st["blocks"] if b["reason"] in MATURITY and "early_txids" not in b),
+                  key=lambda b: b["height"])     # oldest first, so its coinbases help the next
+    done = 0
+    for b in todo:
+        if net.stuck():
+            break
+        raw = net.get(RAW_SITE, "/api/block/%s/raw" % b["hash"], BLOCK_CAP)
+        try:
+            need(raw is not None, "raw block: none")
+            block = parse_block(raw, b["hash"])
+            need(block["height"] == b["height"], "height")
+        except ValueError as err:
+            log("block %d %s: %s, left as it is" % (b["height"], b["hash"], err))
+            continue
+        early = early_spends(net, block, b["reason"], st["coinbases"])
+        if not early and find_violation(net, block, {}, st["coinbases"]) == b["reason"]:
+            early = early_spends(net, block, b["reason"], st["coinbases"])
+        if not early:
+            log("block %d %s: no early spend found, left as it is" % (b["height"], b["hash"]))
+            continue
+        b["early_txids"] = early
+        done += 1
+        log("block %d %s: %d early spends listed" % (b["height"], b["hash"], len(early)))
+    st["coinbases"] = dict(list(st["coinbases"].items())[-2000:])
+    doc = build(st)
+    validate(doc, now)
+    save()
+    write_atomic(os.path.join(folder, OUT_NAME), dump(doc))
+    log("backfill: %d of %d blocks filled, %d requests" % (done, len(todo), net.used))
     return 0
 
 
@@ -1323,13 +1418,15 @@ def _run_self_test():
         check_("a block missing from the new file is kept",
                gate(lambda d: d["blocks"].pop(0))["blocks"], good["blocks"])
         check_("a reason or reward changed in the new file does not go out",
-               gate(lambda d: d["blocks"][1].update(reason="double-spend", reward_sats=1))["blocks"],
+               gate(lambda d: (d["blocks"][1].update(reason="double-spend", reward_sats=1),
+                               d["blocks"][1].pop("early_txids")))["blocks"],
                good["blocks"])
 
         def unknown(d):
             d["reasons"]["unknown"] = REASONS["unknown"]
             d["blocks"][1].update(reason="unknown")
             d["blocks"][1].pop("reward_sats")
+            d["blocks"][1].pop("early_txids")
         check_("a published unknown gets its reason", gate(None, unknown)["blocks"], good["blocks"])
         check_("but a known one never becomes unknown", gate(unknown)["blocks"], good["blocks"])
         for label, change in (
@@ -1364,6 +1461,126 @@ def _run_self_test():
         folder, doc = fresh(w)
         check_("no text from a site in the files or the log",
                ("EVIL" in dump(doc) + logged.getvalue(), rows(doc)), (False, []))
+
+        # --- early_txids: the early spends of a maturity block ---
+        def early_of(doc):
+            return [(b["height"], b.get("early_txids")) for b in doc["blocks"]]
+        w = World()
+        c1, c2, c3 = w.coin(980000), w.coin(980001), w.coin(980002)
+        e1 = tx([(c1, 0)])
+        e2 = tx([(w.plain(5), 0), (c2, 0), (c3, 0)])     # the young coinbase is not its first input
+        e3 = tx([(w.coin(975000), 0)])                   # before the 180-day rule: not early
+        p1, p2 = tx([(w.plain(6), 0)]), tx([(w.plain(7), 0)])
+        w.add(block(985000, [p1, e1, p2, e2, e3]), 985000)
+        w.add(block(975000, [a, b], salt=b"d"), 975000)
+        w.add(block(985100, [tx([(w.plain(8), 0)])], salt=b"u"), 985100)
+        folder, doc = fresh(w)
+        check_("early spends listed in block order, several in one block, others left out",
+               early_of(doc), [(975000, None), (985000, [e1[0], e2[0]]), (985100, None)])
+        check_("no early_txids for a double spend or an unknown reason",
+               [sorted(b) for b in doc["blocks"] if b["reason"] != "maturity180"],
+               [["hash", "height", "reason", "reward_sats", "ts"]] * 2)
+        # The same two spends mined again with a new one: found from the known coinbases alone.
+        e4 = tx([(w.coin(980003), 0)])
+        w.add(block(985200, [e4, e2, e1], salt=b"again"), 985200)
+        before = len(w.log)
+        _, doc = go(folder, w, NOW + 3600)
+        check_("again: the known spends from the cache, no parent fetched, the new one missed",
+               (early_of(doc)[-1], sum("/api/tx/" in u for u in w.log[before:])),
+               ((985200, [e2[0], e1[0]]), 0))
+        many = tx([(w.coin(980010 + i), 0) for i in range(3)])
+        lots = [tx([(w.coin(981000 + i), 0)]) for i in range(MAX_EARLY + 5)]
+        hsh = w.add(block(985300, lots + [many], salt=b"lots"), 985300)
+        _, doc = go(folder, w, NOW + 7200)
+        check_("a run lists only the spends of coinbases fetched before the rule was settled",
+               len(early_of(doc)[-1][1]), CHUNK)
+        known = {t: parse_tx(raw)[3] and int.from_bytes(parse_tx(raw)[3][1:4], "little")
+                 for t, raw in w.txs.items() if parse_tx(raw)[1][0][0] == "0" * 64}
+        check_("capped at %d, the first ones in block order" % MAX_EARLY,
+               early_spends(Net(w), parse_block(w.blocks[hsh], hsh), "maturity180", known),
+               [t for t, _ in lots[:MAX_EARLY]])
+
+        # --- backfill: old blocks get early_txids, nothing else changes ---
+        full = doc
+        bare = json.loads(dump(full))
+        for blk in bare["blocks"]:
+            blk.pop("early_txids", None)
+        bare["blocks"].append({"height": 984000, "hash": "66" * 32, "ts": T - 9000,
+                               "reason": "maturity180", "reward_sats": 7})     # no raw block
+        bf = next(dirs)
+        os.makedirs(bf)
+        write_atomic(os.path.join(bf, OUT_NAME), dump(bare))
+
+        def backfill(world, cap=MAX_REQUESTS):
+            net = Net(world, sleep=lambda s: None, max_requests=cap)
+            with contextlib.redirect_stderr(logged):
+                rc = backfill_txids(bf, net, NOW + 9000)
+            return rc, read_json(os.path.join(bf, OUT_NAME))
+        before = len(w.log)
+        rc, filled = backfill(w)
+        want = json.loads(dump(full))
+        want["blocks"].insert(1, bare["blocks"][-1])
+        check_("backfill fills every block it can and changes nothing else", (rc, filled), (0, want))
+        check_("  the 985200 block: from the cache only after 985000 was scanned",
+               early_of(filled)[-2], (985200, [e2[0], e1[0]]))
+        check_("  one raw block request per block",
+               sum(u.endswith("/raw") and "/api/block/" in u for u in w.log[before:]), 4)
+        whole = open(os.path.join(bf, OUT_NAME), "rb").read()
+        before = len(w.log)
+        backfill(w)
+        check_("backfill again: byte for byte the same, only the block without a raw one asked",
+               (open(os.path.join(bf, OUT_NAME), "rb").read() == whole,
+                [u.rsplit("/", 2)[-2][:4] for u in w.log[before:]]), (True, ["6666"]))
+        hide = json.loads(dump(bare))
+        hide["blocks"] = [dict(hide["blocks"][1], hash=w.add(block(985000, [p1]), 985000))]
+        write_atomic(os.path.join(bf, STATE_NAME), "")
+        write_atomic(os.path.join(bf, OUT_NAME), dump(hide))
+        _, got = backfill(w)
+        check_("backfill: a block where no early spend turns up is left as it was",
+               got["blocks"], hide["blocks"])
+        pub = os.path.join(tmp, "pub2.json")
+        write_atomic(pub, dump(bare))
+        new = os.path.join(tmp, "new2.json")
+        write_atomic(new, dump(filled))
+        with contextlib.redirect_stderr(logged):
+            check_("the gate lets early_txids be added to published blocks", check(new, pub), filled)
+        mixed = json.loads(dump(filled))
+        mixed["blocks"][2]["early_txids"] = ["ab" * 32]
+        write_atomic(pub, dump(mixed))
+        with contextlib.redirect_stderr(logged):
+            check_("  but a published list wins over a new one", check(new, pub)["blocks"][2],
+                   mixed["blocks"][2])
+        write_atomic(pub, dump(filled))
+        for label, bad in (("an empty list", []), ("a string", "ab" * 32), ("null", None),
+                           ("upper case", ["AB" * 32]), ("short", ["ab" * 31]),
+                           ("a number", [5]), ("the same txid twice", ["ab" * 32] * 2),
+                           ("over %d" % MAX_EARLY, ["%064x" % i for i in range(MAX_EARLY + 1)])):
+            junk = json.loads(dump(filled))
+            junk["blocks"][2]["early_txids"] = bad
+            write_atomic(new, dump(junk))
+            try:
+                with contextlib.redirect_stderr(logged):
+                    check(new, pub)
+                got = "passed"
+            except ValueError:
+                got = "refused"
+            check_("the gate refuses early_txids: " + label, got, "refused")
+        junk = json.loads(dump(filled))
+        junk["blocks"][0]["early_txids"] = ["ab" * 32]   # the double-spend block
+        write_atomic(new, dump(junk))
+        try:
+            with contextlib.redirect_stderr(logged):
+                check(new, pub)
+            got = "passed"
+        except ValueError:
+            got = "refused"
+        check_("the gate refuses early_txids on a block that is not a maturity one", got, "refused")
+        junk["blocks"][0].pop("early_txids")
+        junk["blocks"][2]["early_txids"] = ["%064x" % i for i in range(MAX_EARLY)]
+        write_atomic(new, dump(junk))
+        with contextlib.redirect_stderr(logged):
+            check_("the gate takes %d" % MAX_EARLY, len(check(new, new)["blocks"][2]
+                                                        ["early_txids"]), MAX_EARLY)
 
         # --- the real request code, against a local server ---
         import http.server
@@ -1409,7 +1626,7 @@ def _run_self_test():
 
 
 def main(argv):
-    folder, seed, empty = DEFAULT_DIR, None, False
+    folder, seed, empty, backfill = DEFAULT_DIR, None, False, False
     try:
         if argv == ["--self-test"]:
             return _run_self_test()
@@ -1419,13 +1636,20 @@ def main(argv):
         while argv:
             if argv[0] == "--start-empty":
                 empty, argv = True, argv[1:]
+            elif argv[0] == "--backfill-txids":
+                backfill, argv = True, argv[1:]
             elif argv[0] in ("--dir", "--seed") and len(argv) > 1:
                 folder, seed = (argv[1], seed) if argv[0] == "--dir" else (folder, argv[1])
                 argv = argv[2:]
             else:
                 log("usage: rejected-fetch.py [--dir DIR] [--seed FILE | --start-empty] | "
-                    "--check FILE [PUBLISHED] | --self-test")
+                    "[--dir DIR] --backfill-txids | --check FILE [PUBLISHED] | --self-test")
                 return 2
+        if backfill:
+            if seed or empty:
+                log("--backfill-txids works on DIR only, no --seed or --start-empty")
+                return 2
+            return backfill_txids(folder)
         return run(folder, seed=seed, empty=empty)
     except Exception as e:                     # the files are as they were
         log("%s: %s" % (type(e).__name__, e))

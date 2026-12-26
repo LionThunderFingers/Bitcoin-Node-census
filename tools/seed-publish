@@ -855,6 +855,12 @@ sys.exit(json.load(sys.stdin) != json.load(open(sys.argv[1])))' "$gw/rejected-bl
     rj_case "a truncated source: previous file kept" "${RJ_1%????????}" "$RJ_2"
     rj_case "an empty source: previous file kept"  "" "$RJ_2"
     rj_case "source gone again: previous file kept" MISSING "$RJ_2"
+    # early_txids: added to a block already published without it; junk refused.
+    RJ_TX='"early_txids":["4d1370b37d3d52672d3e717ef130c8d034c2dbad24492b8cff890ef0f3a0d7eb"]'
+    RJ_3="$(rj_doc 1797748278 "${RJ_A%?},$RJ_TX},$RJ_B")"
+    rj_case "early_txids added to a published block" "$RJ_3" "$RJ_3"
+    rj_case "early_txids not hex: previous file kept" \
+        "$(rj_doc 1797748279 "${RJ_A%?},\"early_txids\":[\"zz\"]},$RJ_B")" "$RJ_3"
     exit $rc
 fi
 

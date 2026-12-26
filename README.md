@@ -241,6 +241,7 @@ This is a minimum count: a node only records the rejected blocks that reach it, 
 | `reasons` | object | `{id: {label, text}}`: why a block was rejected, as a short name and a phrase. A rule that is in `policies.json` uses the same `id`. New ids can be added. `unknown` means the reason is not known yet; it is only listed once a block needed it. |
 | `marks` | array | `{height, ts, label}`: events drawn as dashed lines on the chart. |
 | `blocks` | array | `{height, hash, ts, reason, reward_sats}` per rejected block. `ts` is the time in the block header, `reason` a key of `reasons`, and `reward_sats` the reward and fees the miner would have had. **`reward_sats` is left out while the reward is not known**: do not read that as 0. |
+| `blocks[].early_txids` | array of strings | Optional, added 2026-12-26. Only on blocks whose `reason` is a maturity rule (`maturity45`, `maturity180`): the txids (64 lower-case hex) of the block's transactions found spending a mining reward that breaks that rule, in block order, at most 100. **It lists the early spends found, at least one, possibly not all**: only rewards the census already looked up are checked, so a missing txid does not mean that transaction was fine. Absent for other reasons and on blocks not checked yet; once published it is not changed. |
 
 ### knots-releases.json
 
