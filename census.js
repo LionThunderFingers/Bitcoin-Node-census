@@ -2499,13 +2499,31 @@ function renderRejected(raw) {
     if (!obj(b) || typeof b.hash !== "string" || !/^[0-9a-f]{64}$/i.test(b.hash)) continue;
     // sats stays null when the file has no usable reward yet: the block counts, its reward is
     // shown as not known, and the totals say so.
+    // early_txids: the early spends found in the block, at least one, maybe not all. Bad entries
+    // are dropped; none left (or an old file without the field) shows nothing extra.
+    const early = Array.isArray(b.early_txids) ? [...new Set(b.early_txids
+      .filter(t => typeof t === "string" && /^[0-9a-f]{64}$/i.test(t)).map(t => t.toLowerCase()))]
+      .slice(0, 100) : [];
     const row = { height: whole(b.height), hash: b.hash.toLowerCase(), ts: time(b.ts),
-                  sats: whole(b.reward_sats), reason: s.reasons.has(b.reason) ? b.reason : null };
+                  sats: whole(b.reward_sats), reason: s.reasons.has(b.reason) ? b.reason : null,
+                  early: early.length ? early : null };
     if (row.height === null || row.ts === null || seen.has(row.hash)) continue;
     seen.add(row.hash);
     s.blocks.push(row);
   }
   s.blocks.sort((a, b) => b.ts - a.ts);      // newest first
+  // Oldest first: a block whose early spends were all in one earlier block names it, else the
+  // number not seen in any earlier block is given ("N new"). All new says nothing extra.
+  const before = [], union = new Set();
+  for (const r of [...s.blocks].reverse()) {
+    if (!r.early) continue;
+    const same = before.find(p => r.early.every(t => p.set.has(t)));
+    const fresh = r.early.filter(t => !union.has(t)).length;
+    r.seen = same ? "same txs as " + fmt(same.height)
+      : fresh === r.early.length ? "" : fresh ? fmt(fresh) + " new" : "all seen before";
+    before.push({ height: r.height, set: new Set(r.early) });
+    r.early.forEach(t => union.add(t));
+  }
   for (const m of Array.isArray(d.marks) ? d.marks : []) {
     const ts = time(obj(m) && m.ts), label = text(obj(m) && m.label);
     if (ts !== null && label) s.marks.push({ ts, label });
@@ -2541,6 +2559,18 @@ function rbGroups() {
 // "3 for 45-day maturity", "1 whose reason is not known yet"
 const rbCount = g => fmt(g.n) + (g.id === "unknown" ? " whose reason is not known yet" : " for " + g.label);
 
+// Short txids of a block's early spends, each linked to the explorer the block links to.
+function rbTxs(b) {
+  if (!b.early) return null;
+  const kids = ["early spends found:"];
+  for (const t of b.early) kids.push(" ", el("a", { href: "https://mempool.kilombino.com/tx/" + t,
+    rel: "noopener noreferrer", title: t, "aria-label": "transaction " + t, class: "num",
+    style: "color:var(--signal)" }, t.slice(0, 8)));
+  if (b.seen) kids.push(" \u00b7 ", el("span", { style: "color:var(--text-2)" }, b.seen));
+  return el("div", { style: "margin-top:3px;font-size:12px;color:var(--text-3);" +
+    "overflow-wrap:anywhere" }, ...kids);
+}
+
 function paintRejected() {
   const { blocks, checked, height, since } = REJECTED;
   const cur = rbCurrent(), rule = rbReason(cur).label;
@@ -2570,7 +2600,7 @@ function paintRejected() {
     el("td", { class: "num" }, el("a", { href: "https://mempool.kilombino.com/block/" + b.hash,
       rel: "noopener noreferrer", style: "color:var(--signal)" }, fmt(b.height))),
     el("td", { class: "num", style: "white-space:nowrap" }, dayLabel(d) + " " + timeLabel(d)),
-    el("td", { style: "min-width:24ch" }, rbReason(b.reason).text),
+    el("td", { style: "min-width:24ch" }, rbReason(b.reason).text, rbTxs(b)),
     el("td", { class: "n" }, b.sats === null ? "not known yet" : (b.sats / 1e8).toFixed(4))); };
   $("rbCurWrap").hidden = !mine.length;
   $("rbCurRows").replaceChildren(...mine.map(row));
