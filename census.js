@@ -2506,20 +2506,24 @@ function renderRejected(raw) {
       .slice(0, 100) : [];
     const row = { height: whole(b.height), hash: b.hash.toLowerCase(), ts: time(b.ts),
                   sats: whole(b.reward_sats), reason: s.reasons.has(b.reason) ? b.reason : null,
-                  early: early.length ? early : null };
+                  early: early.length ? early : null, complete: b.early_txids_complete === true };
     if (row.height === null || row.ts === null || seen.has(row.hash)) continue;
     seen.add(row.hash);
     s.blocks.push(row);
   }
   s.blocks.sort((a, b) => b.ts - a.ts);      // newest first
-  // Oldest first: a block whose early spends were all in one earlier block names it, else the
-  // number not seen in any earlier block is given ("N new"). All new says nothing extra.
+  // Oldest first. Only a block whose every first input was checked (early_txids_complete) may
+  // say "same txs as X" (all in one earlier block) or "N new"; all new says nothing extra. One
+  // not fully checked only names the first earlier block it shares a txid with, or a minimum.
   const before = [], union = new Set();
   for (const r of [...s.blocks].reverse()) {
     if (!r.early) continue;
     const same = before.find(p => r.early.every(t => p.set.has(t)));
     const fresh = r.early.filter(t => !union.has(t)).length;
-    r.seen = same ? "same txs as " + fmt(same.height)
+    const shared = before.find(p => r.early.some(t => p.set.has(t)));
+    r.seen = !r.complete ? (shared ? "repeats txs from " + fmt(shared.height) + ", not fully checked"
+                                   : "at least " + fmt(r.early.length) + ", not fully checked")
+      : same ? "same txs as " + fmt(same.height)
       : fresh === r.early.length ? "" : fresh ? fmt(fresh) + " new" : "all seen before";
     before.push({ height: r.height, set: new Set(r.early) });
     r.early.forEach(t => union.add(t));
@@ -2562,7 +2566,7 @@ const rbCount = g => fmt(g.n) + (g.id === "unknown" ? " whose reason is not know
 // Short txids of a block's early spends, each linked to the explorer the block links to.
 function rbTxs(b) {
   if (!b.early) return null;
-  const kids = ["early spends found:"];
+  const kids = ["early spends:"];
   for (const t of b.early) kids.push(" ", el("a", { href: "https://mempool.kilombino.com/tx/" + t,
     rel: "noopener noreferrer", title: t, "aria-label": "transaction " + t, class: "num",
     style: "color:var(--signal)" }, t.slice(0, 8)));
