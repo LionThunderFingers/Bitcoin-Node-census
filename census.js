@@ -1836,7 +1836,7 @@ function drawSpamChart() {
   const S = SPAM_SERIES, box = $("ssChart");
   if (!box || !S || !S.haveChart) return;
   const days = S.days, total = days.length;
-  const can = { share: true, vol: S.haveB, cum: S.haveCum };
+  const can = { share: true, vol: S.haveB };
   if (!can[SS_VIEW.mode]) SS_VIEW.mode = "share";
   if (SS_VIEW.range >= total) SS_VIEW.range = 0;
   const mode = SS_VIEW.mode;
@@ -1848,7 +1848,7 @@ function drawSpamChart() {
     b.hidden = +b.dataset.v >= total;
     b.setAttribute("aria-pressed", String(+b.dataset.v === SS_VIEW.range));
   }
-  $("ssMode").hidden = !can.vol && !can.cum;
+  $("ssMode").hidden = !can.vol;
   $("ssRange").hidden = total <= 30;
 
   const W = Math.max(240, Math.floor(numOr(box.clientWidth, 0) || 600));
@@ -1861,7 +1861,7 @@ function drawSpamChart() {
   const barX = q => X(q.a), barW = q => Math.max(0.6, (q.b - q.a + 1) * st - gap);
 
   // scale: percent, or MB / GB
-  const tops = bars.map(q => mode === "cum" ? ssSum(q.cum) : !q.sh ? 0
+  const tops = bars.map(q => !q.sh ? 0
     : mode === "share" ? q.w : Math.max(q.size, ssSum(q.vb)));
   let max = Math.max(...tops);
   // A few very large days would flatten every other bar, so volume is cut off above them.
@@ -1903,7 +1903,7 @@ function drawSpamChart() {
   };
   const big = unit === 1e9 ? "GB" : "MB";
   const [name, sub] = mode === "share" ? ["All spam", "% of block weight"]
-    : mode === "vol" ? ["All block data", big + " per day"] : ["Spam so far", big + " since " + ssDate(S.first.date)];
+    : ["All block data", big + " per day"];
   title(wide ? T : 20, name, sub, size > 1 ? "weekly" : "");
   for (const t of ticks) {
     add("line", { x1: ml, x2: ml + pw, y1: Y(t), y2: Y(t), stroke: "var(--line-soft)" });
@@ -1913,7 +1913,7 @@ function drawSpamChart() {
   // stacked bars, one path per kind
   const bands = [...S.kinds.map(g => S.colours.get(g)), "var(--ss-nosplit)"];
   if (mode === "vol") bands.push("var(--ss-rest)");
-  const values = bars.map(q => mode === "share" ? q.sh : mode === "cum" ? q.cum
+  const values = bars.map(q => mode === "share" ? q.sh
     : q.vb && [...q.vb, Math.max(0, q.size - ssSum(q.vb))]);
   const base = bars.map(() => 0);
   bands.forEach((fill, j) => {
@@ -2009,7 +2009,7 @@ function drawSpamChart() {
   ssHide();
   ssLegend(S, mode);
   $("ssNote").textContent = [
-    size === 1 ? "" : mode === "cum" ? "Each bar is one week." : "Each bar is the average of one week.",
+    size === 1 ? "" : "Each bar is the average of one week.",
     tops.some((_, i) => over(i)) ? "▲ marks a bar that is cut off at the top. Pick it to see its size." : ""
   ].filter(Boolean).join(" ");
 }
@@ -2018,11 +2018,14 @@ function ssLegend(S, mode) {
   const item = (colour, name, text, fresh) => el("li", null, ssChip(colour), el("span", null, name + " ",
     el("small", { class: fresh ? "new" : "" }, text)));
   const k = S.kinds.length;
-  const items = S.kinds.map((g, j) => S.status[j].trace ? null : item(S.colours.get(g), ssKindName(g),
-    mode === "cum" ? ssSize(S.last.cum[j]) : S.status[j].text, mode !== "cum" && S.status[j].fresh))
-    .filter(Boolean);
+  const total = j => ssSize(S.last.cum[j]) + " in total";
+  // Volume gives each kind's size since the first graded day, and when it stopped or started.
+  const text = ({ text, state = "", fresh }, j) => mode === "share" ? text
+    : total(j) + (fresh ? ", " + text : state.startsWith("quiet") ? ", " + state : "");
+  const items = S.kinds.map((g, j) => S.status[j].trace ? null
+    : item(S.colours.get(g), ssKindName(g), text(S.status[j], j), S.status[j].fresh)).filter(Boolean);
   if (S.days.some(x => x.sh && x.sh[k] > 0)) {
-    items.push(item("var(--ss-nosplit)", k ? "Spam not split by kind" : "Spam", mode === "cum" ? ssSize(S.last.cum[k]) : ""));
+    items.push(item("var(--ss-nosplit)", k ? "Spam not split by kind" : "Spam", mode === "vol" ? total(k) : ""));
   }
   if (mode === "vol") items.push(item("var(--ss-rest)", "Not spam", ""));
   $("ssLegend").replaceChildren(...items);
@@ -2188,7 +2191,7 @@ function ssDailyTable() {
 function ssHowTo(S) {
   const full = x => dayLabelFull(new Date(x.date + "T00:00:00Z"));
   $("ssHowSize").textContent = "Sizes are block weight divided by 4. The real size on disk is at least " +
-    "this, and up to 4 times as much for witness data." + (S.haveCum ? " The running total starts on " +
+    "this, and up to 4 times as much for witness data." + (S.haveCum ? " The total starts on " +
     full(S.first) + ", the first graded day" + (S.firstPartial ? " (part of a day)" : "") +
     ", not at the start of the chain. It is what a full archival node has to store: pruned nodes delete old blocks." : "");
   $("ssHowNodes").textContent = !S.groups.length ? "" : (S.switchIdx > 0
