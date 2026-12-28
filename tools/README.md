@@ -312,6 +312,7 @@ changed a published field's meaning, which the downstream contract forbids.
 | `c2` | the node count `s2` was measured over. |
 | `b` | total size of the day's blocks in virtual bytes (summed weight / 4, rounded half up); omitted when the day has no blocks. |
 | `z` | how many of the day's blocks have a sewage share of exactly 0; omitted when the day has no blocks. |
+| `h` | how many of the day's blocks have a sewage share above 0.5, so more than half spam; omitted when the day has no blocks. |
 
 and at the top level `new_kinds`, `[{kind, first, share}]`: spam kinds at 0.5% of a day's block weight
 or more within the last 14 complete days (`NEW_KIND_DAYS`) and never above 0.05% before that. It is

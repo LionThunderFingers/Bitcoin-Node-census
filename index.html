@@ -182,6 +182,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line-soft);
 .ss-box svg text{fill:var(--text-2);font-family:var(--sans);font-size:12px;white-space:pre}
 .ss-box svg .nm{fill:var(--text);font-weight:600}
 .ss-box svg .av{fill:var(--text)}
+.ss-box svg .in{font-size:11px;paint-order:stroke;stroke:var(--surface-2);stroke-width:3px}
 .ss-box svg .rel{paint-order:stroke;stroke:var(--surface);stroke-width:3px}
 .ss-tip{position:absolute;z-index:2;width:max-content;max-width:240px;pointer-events:none;padding:8px 11px;background:var(--surface);border:1px solid var(--text-3);box-shadow:0 4px 16px rgba(0,0,0,.25);font-size:12.5px;line-height:1.45}
 .ss-tip div{display:flex;gap:6px}
@@ -507,7 +508,7 @@ td.pace{font-size:12.5px;color:var(--text-2)}
         </div>
         <ul class="ss-legend" id="ssLegend" aria-label="Spam kinds"></ul>
         <div class="ss-box" id="ssHost" tabindex="0" role="group"
-             aria-label="Chart of daily spam by kind, with node versions below it. The left and right arrow keys move between days, Page Up and Page Down jump, Home and End go to the first and last day, Escape closes the details.">
+             aria-label="Chart of daily spam by kind, with the days each kind was active and the node versions below it. The left and right arrow keys move between days, Page Up and Page Down jump, Home and End go to the first and last day, Escape closes the details.">
           <div id="ssChart"></div>
           <div class="ss-tip" id="ssTip" aria-hidden="true" hidden></div>
         </div>
@@ -530,7 +531,9 @@ td.pace{font-size:12.5px;color:var(--text-2)}
              transactions, but the versions here are those of all reachable nodes, not just the
              miners&rsquo;.</p>
           <p>&ldquo;Quiet&rdquo; means under 1% of block weight on average over the last 7 days, and
-             the date is the last day it reached 1%. &ldquo;Now&rdquo; is the average of those 7
+             the date is the last day it reached 1%. The &ldquo;Active&rdquo; rows mark the days a
+             kind took 1% or more, or the weeks where a bar is a week. A block is &ldquo;mostly
+             spam&rdquo; when more than half of its weight is. &ldquo;Now&rdquo; is the average of those 7
              days. Peaks are over all days. &ldquo;New&rdquo; means a kind that was never above 0.05%
              of a day&rsquo;s block weight, then reached 0.5%. &ldquo;Unknown kind&rdquo; is spam
              cesspool.lol has no name for, so a jump there can be the first sign of a new

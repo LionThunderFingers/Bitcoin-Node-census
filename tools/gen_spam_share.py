@@ -38,8 +38,8 @@ block space it used in virtual bytes, an integer rounded half up ("other" again 
 kind not named in `types`).
 
 Also additive: `b`, a day's whole block size in virtual bytes (summed block weight / 4, rounded
-half up), and `z`, how many of its blocks have a sewage share of exactly 0, both only when the
-day has blocks. Top level, `new_kinds`: [{kind, first, share}], the kinds that turned up in the
+half up), `z`, how many of its blocks have a sewage share of exactly 0, and `h`, how many have
+one above 0.5 (more than half spam), all only when the day has blocks. Top level, `new_kinds`: [{kind, first, share}], the kinds that turned up in the
 last NEW_KIND_DAYS complete days (see new_kinds()). It looks at every kind, because a small new
 one is folded into "other" and would be invisible in `t`. Absent without any kind data.
 
@@ -632,7 +632,8 @@ def build(cache_dir, census_lines, releases=None, tags=None):
         if bs:
             row.update(w=_pct(_weighted(bs)), m=_pct(_mean(bs)), n=len(bs),
                        b=(sum(b["weight"] for b in bs) + 2) // 4,
-                       z=sum(b["sewage_share"] == 0 for b in bs))
+                       z=sum(b["sewage_share"] == 0 for b in bs),
+                       h=sum(b["sewage_share"] > 0.5 for b in bs))
             if types and dtw[d] is not None:
                 row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
                 row["tv"] = kind_vbytes(dtw[d], types)
@@ -1253,11 +1254,13 @@ def _run_self_test():
         try:
             write_batch(d, 0, [
                 blk(1, D0 + 10, 0.0, 1001), blk(2, D0 + 20, 0.0, 1001), blk(3, D0 + 30, 0.0001, 1000),
-                blk(4, D0 + 2 * _DAY + 10, 0.5, 5), blk(5, D0 + 3 * _DAY, 0.0, 999)], lo=0, hi=999)
+                blk(4, D0 + 2 * _DAY + 10, 0.5, 3), blk(5, D0 + 2 * _DAY + 20, 0.5001, 2),
+                blk(6, D0 + 3 * _DAY, 0.0, 999)], lo=0, hi=999)
             rows = build(d, [], None, TAGS)["days"]
             check("b: summed first, then / 4, half up", [r.get("b") for r in rows], [751, None, 1])
             check("z: only blocks at exactly 0", [r.get("z") for r in rows], [2, None, 0])
-            check("no blocks -> no b or z", rows[1], {"d": _iso(20001), "n": 0})
+            check("h: only blocks above one half", [r.get("h") for r in rows], [0, None, 1])
+            check("no blocks -> no b, z or h", rows[1], {"d": _iso(20001), "n": 0})
         finally:
             shutil.rmtree(d)
 

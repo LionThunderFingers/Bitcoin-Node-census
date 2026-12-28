@@ -1582,18 +1582,20 @@ function renderSpamShare(d) {
     if (dn === null) continue;
     const n = within(r.n, 1, 1e6), w = n === null ? null : pct(r.w);
     const has = w !== null;
-    // b and z (optional): the day's block size in virtual bytes, and its blocks without spam
-    const b = has ? within(r.b, 1, n * 1e6 + 1) : null, z = has ? within(r.z, 0, n) : null;
+    // b, z and h (optional): the day's block size in virtual bytes, its blocks without spam, and
+    // its blocks that are more than half spam
+    const b = has ? within(r.b, 1, n * 1e6 + 1) : null, z = has ? within(r.z, 0, n) : null,
+      h = has ? within(r.h, 0, n) : null;
     const t = has ? inOrder(list(r.t, types.length, pct)) : null;
     const tv = t ? inOrder(list(r.tv, types.length, v => within(v, 0, 1e10))) : null;
     // s2 / c2 are the version shares over every node answering; s / c the older rated-good pair.
     // Both are kept: which one is drawn is decided once for the whole series, below.
     const sRecent = list(r.s2, groups.length, pct), sGood = list(r.s, groups.length, pct);
-    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, t, tv, sRecent, sGood,
+    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, h, t, tv, sRecent, sGood,
                    cRecent: sRecent && within(r.c2, 1, 1e9), cGood: sGood && within(r.c, 1, 1e9) });
   }
   const seen = [...rows.keys()].sort((a, b) => a - b), lo = seen[0], hi = seen[seen.length - 1];
-  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, t: null, tv: null,
+  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, h: null, t: null, tv: null,
                             sRecent: null, sGood: null, cRecent: null, cGood: null };
   if (seen.length && hi - lo < 3000) {
     for (let k = lo; k <= hi; k++) days.push({ date: ssIso(k), ts: k * 86400, ...(rows.get(k) || none) });
@@ -1715,8 +1717,12 @@ function ssFigures(S) {
   }
   if (L.z !== null) {
     const zs = week.filter(x => x.z !== null), n = ssSum(zs.map(x => x.n));
+    // the worst day for blocks that were mostly spam; a day with few blocks says little
+    const half = x => 100 * x.h / x.n;
+    const worst = S.days.filter(x => x.h > 0 && x.n >= 50).reduce((p, x) => p && half(p) >= half(x) ? p : x, null);
     figs.push([ssPc(100 * L.z / L.n), "of blocks had no spam " + when,
-      before(n ? 100 * ssSum(zs.map(x => x.z)) / n : null)]);
+      [before(n ? 100 * ssSum(zs.map(x => x.z)) / n : null),
+        worst && ssPc(half(worst)) + " were mostly spam on " + ssDate(worst.date) + ", the worst day"].filter(Boolean).join(" · ")]);
   }
   if (L.b !== null) {
     const bs = week.filter(x => x.b !== null), n = ssSum(bs.map(x => x.n));
@@ -1886,7 +1892,11 @@ function drawSpamChart() {
   const yAvg = (wide ? 0 : 20) + levels.filter(r => r.length).length * 15 + 14;
   const T = yAvg + (mode === "share" ? 8 : -2), ht = wide ? 250 : 200;
   const strip = S.groups.length > 0, vh = strip ? 112 : 0;
-  const vy = T + ht + (strip ? (wide ? 26 : 34) : 0), yb = vy + vh, H = yb + 24;
+  // one row per kind that ever took 1% of a day's block space
+  const K = S.kinds.length, rh = 15;
+  const rows = S.kinds.map((g, j) => ({ g, j })).filter(r => r.g !== "other" && days.some(x => x.sh && x.sh[r.j] >= 1));
+  const ty = T + ht + (rows.length ? (wide ? 22 : 34) : 0), yt = ty + rows.length * rh;
+  const vy = yt + (strip ? (wide ? 26 : 34) : 0), yb = vy + vh, H = yb + 24;
   const Y = v => T + ht * (1 - clamp(v, 0, ymax) / ymax);
   const f = v => v.toFixed(1);
 
@@ -1928,6 +1938,31 @@ function drawSpamChart() {
   });
   bars.forEach((q, i) => {
     if (over(i)) add("path", { d: "M" + f(barX(q) + barW(q) / 2 - 3.5) + " " + (T - 2) + "l3.5 -5l3.5 5z", fill: "var(--text-2)" });
+  });
+
+  // the days each kind was active. Days without a split by kind stay empty.
+  if (rows.length) title(ty, size > 1 ? "Active weeks" : "Active days", "1% or more", "");
+  rows.forEach((r, n) => {
+    const y = ty + n * rh, fits = (t, w) => ssTextWidth(t) <= w;
+    let track = "", on = "", free = [0, 0], start = ml;
+    const gap = end => { if (end - start > free[1] - free[0]) free = [start, end]; };
+    bars.forEach(q => {
+      if (!q.sh || q.sh[K] > 0) return;
+      const x0 = X(q.a), x1 = X(q.b + 1), box = "M" + f(x0) + " " + (y + 2) + "H" + f(x1) + "v" + (rh - 4) + "H" + f(x0) + "z";
+      track += box;
+      if (q.sh[r.j] >= 1) { on += box; gap(x0); start = x1; }
+    });
+    gap(ml + pw);
+    if (track) add("path", { d: track, fill: "var(--surface-2)", "shape-rendering": "crispEdges" });
+    if (on) add("path", { d: on, fill: S.colours.get(r.g), "shape-rendering": "crispEdges" });
+    // the name goes beside the row, or on a narrow screen into its widest empty stretch
+    let name = ssKindName(r.g).replace(/^Fake multisig (?=.)/, "Multisig ");
+    if (wide) {
+      while (name.length > 4 && !fits(name, mr - 14)) name = name.replace(/.…?$/, "…");
+      add("text", { x: ml + pw + 12, y: y + 11 }, name);
+    } else if (fits(name, free[1] - free[0] - 8)) {
+      add("text", { x: free[0] + 4, y: y + 11, class: "in" }, name);
+    }
   });
 
   // node versions
@@ -1988,7 +2023,8 @@ function drawSpamChart() {
     // a line from the upper row does not run through a name on the lower one
     const crosses = g.row === 1 && levels[0].some(([p, q]) => g.x > p - 2 && g.x < q + 2);
     const top = g.row < 0 ? yAvg + 2 : yAvg - 11 - (crosses ? 0 : g.row * 15);
-    for (const [y1, y2] of strip && !wide ? [[top, T + ht], [vy, yb]] : [[top, yb]]) {
+    for (const [y1, y2] of wide ? [[top, yb]] : [[top, T + ht], [ty, yt], [vy, yb]]) {
+      if (y1 === y2) continue;
       add("line", { x1: g.x, x2: g.x, y1, y2, stroke: "var(--text-2)", "stroke-dasharray": "3 3" });
     }
   }
@@ -2178,6 +2214,7 @@ function ssDailyTable() {
   if (S.haveB) cols.push(["Block size", x => x.b === null ? DASH : ssSize(x.b)], ["Block fullness", x => one(x.b && x.b / x.n / 1e4)]);
   cols.push(["Blocks", x => fmt(x.n)]);
   if (S.last.z !== null) cols.push(["Spam-free blocks", x => one(x.z === null ? null : 100 * x.z / x.n)]);
+  if (S.last.h !== null) cols.push(["Mostly spam blocks", x => one(x.h === null ? null : 100 * x.h / x.n)]);
   S.kinds.forEach((g, j) => cols.push([ssKindName(g), x => one(x.t && x.t[j])]));
   if (S.groups.length) cols.push(["Nodes", x => x.c === null ? DASH : fmt(x.c)]);
   S.groups.forEach((g, j) => cols.push([ssGroupName(g) + " nodes", x => one(x.s && x.s[j])]));
