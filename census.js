@@ -1473,23 +1473,21 @@ function drawPolicyChart() {
               "every node answering", "sample", false);
 }
 
-// ---- spam share and node versions (spam-share.json) ----
-// Two panels on one UTC-day axis: the daily spam share of block weight (cesspool.lol's sewage
-// share) with each era's average, and the version shares of rated-good nodes. All aggregation is
-// done by tools/gen_spam_share.py; this only validates and draws. Every value is untrusted:
-// numbers only through numOr and range checks, text only through textContent, and the only links
-// are the fixed cesspool URLs (the block one built from a number). A missing or unusable file
-// hides the section; a file without usable block days shows the headline only.
-let SPAM_SERIES = null;   // {days, groups, markers, eras, grader, last24, btime, height, ...}
+// ---- spam by kind, release by release (spam-share.json) ----
+// One stacked bar per UTC day of cesspool.lol's sewage share, split by kind, above a strip of
+// node versions on the same time axis, with the day each final Knots release was first seen.
+// tools/gen_spam_share.py works out the daily figures; this validates, adds up and draws them.
+// Every value is untrusted: numbers only through numOr and range checks, names only through a
+// pattern, text only as text nodes, and the only links are the fixed cesspool URLs (the block
+// one built from a number). A missing or unusable file hides the section; a file without usable
+// block days shows the source line only.
+let SPAM_SERIES = null;   // {days, kinds, groups, markers, eras, bars, geo, ...}
+const SS_VIEW = { mode: "share", range: 0 };   // the two switches; range 0 = every day
 const SS_NS = "http://www.w3.org/2000/svg";
-const SS_BLUES = ["var(--ss-v1)", "var(--ss-v2)", "var(--ss-v3)", "var(--ss-v4)", "var(--ss-v5)"];
 const SS_GROUP = /^(?:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|Plumb|other)$/;
-const SS_TYPE = /^[a-z0-9_-]{1,40}$/;
-const SS_ERA =/^(?:all days|(?:before )?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$/;
-const SS_STYLE = {
-  halo: "paint-order:stroke;stroke:var(--surface);stroke-width:3px",
-  era: "fill:var(--text);font-size:10.5px;font-weight:600;paint-order:stroke;stroke:var(--surface);stroke-width:3px"
-};
+const SS_KIND = /^[a-z0-9_-]{1,40}$/;
+const SS_ERA = /^(?:all days|(?:before )?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$/;
+const SS_WIDE = 700;      // chart width from which names sit beside the chart
 const ssSvg = (name, attrs, text) => {
   const e = document.createElementNS(SS_NS, name);
   for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
@@ -1503,614 +1501,718 @@ const ssDay = s => {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === s ? Math.round(ms / 864e5) : null;
 };
 const ssIso = n => new Date(n * 864e5).toISOString().slice(0, 10);
-const ssLabel = s => MONTHS[+s.slice(5, 7) - 1] + " " + (+s.slice(8));
-const ssP1 = v => v.toFixed(1);
-const ssGroupLabel = g => g === "other" ? "other (renamed builds)" : g;
-const ssTypeLabel = g => g === "other" ? "other kinds" : g.replace(/[-_]/g, " ");
-// Virtual bytes, decimal units: vB under 1,000, then vKB, then vMB (one decimal).
-const ssVb = v => {
-  if (v < 1000) return fmt(Math.round(v)) + "\u00a0vB";
-  const k = Math.round(v / 100) / 10;
-  if (k < 1000) return k.toFixed(1) + "\u00a0vKB";
-  return (Math.round(v / 1e5) / 10).toFixed(1) + "\u00a0vMB";
-};
+const ssDate = iso => dayLabel(new Date(iso + "T00:00:00Z"));
+const ssSum = a => a.reduce((p, q) => p + q, 0);
+const ssPc = v => v > 0 && v < 0.05 ? "under 0.1%" : (v < 9.95 ? v.toFixed(1) : Math.round(v)) + "%";
+// Virtual bytes as a plain size, decimal units.
+const ssSize = v => v >= 999.5e6 ? (v / 1e9).toFixed(2) + "\u00a0GB"
+  : v >= 999.5e3 ? (v / 1e6).toFixed(v < 9.95e6 ? 1 : 0) + "\u00a0MB"
+  : v >= 1000 ? Math.round(v / 1000) + "\u00a0KB" : Math.round(v) + "\u00a0bytes";
+const ssAnd = a => a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a.join("");
+
+// Names, order and colours of the kinds depend on the id only, never on the position in `types`,
+// which changes over time.
+function ssKindName(g) {
+  if (g === "other") return "Everything else";
+  if (g === "unknown") return "Unknown kind";
+  const s = g.replace(/[-_]+/g, " ").trim() || g;
+  return s[0].toUpperCase() + s.slice(1);
+}
+const SS_ORDER = ["fake-multisig", "fake-multisig-padded", "fake-multisig-equal", "fake-multisig-*",
+  "small-output-run", "runes", "*", "unknown", "other"];
+const SS_FIXED = new Map(Object.entries({
+  "fake-multisig": "m1", "fake-multisig-padded": "m2", "fake-multisig-equal": "m3",
+  "small-output-run": "sm", "runes": "ru", "unknown": "unknown", "other": "tother",
+  "swap-memo": "k1", "opreturn-data": "k2", "opreturn-text": "k3", "token-json": "k4", "counterparty": "k5" }));
+function ssKindRank(g) {
+  const i = SS_ORDER.indexOf(g);
+  return i >= 0 ? i : SS_ORDER.indexOf(g.startsWith("fake-multisig-") ? "fake-multisig-*" : "*");
+}
+// A kind without a fixed colour hashes (FNV-1a) into the five spare ones, moving on to the next
+// when another kind on the chart already has it.
+function ssKindColours(kinds) {
+  const out = new Map(), used = new Set();
+  for (const g of kinds) {
+    const c = SS_FIXED.get(g) || (g.startsWith("fake-multisig-") ? "m4" : null);
+    if (c) { out.set(g, "var(--ss-" + c + ")"); used.add(c); }
+  }
+  for (const g of [...kinds].sort()) {
+    if (out.has(g)) continue;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < g.length; i++) { h ^= g.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    let k = h % 5;
+    for (let i = 0; i < 5 && used.has("k" + (k + 1)); i++) k = (k + 1) % 5;
+    used.add("k" + (k + 1));
+    out.set(g, "var(--ss-k" + (k + 1) + ")");
+  }
+  return out;
+}
+function ssGroupColour(groups, g) {
+  if (g === "Plumb") return "var(--ss-plumb)";
+  if (g === "other") return "var(--ss-other)";
+  const vers = groups.filter(x => x !== "Plumb" && x !== "other");
+  return "var(--ss-v" + clamp(6 - vers.length + vers.indexOf(g), 1, 5) + ")";
+}
+const ssGroupName = g => g === "other" ? "Other" : g;
+const ssChip = colour => el("i", { class: "ss-chip", style: "background:" + colour, "aria-hidden": "true" });
 
 function renderSpamShare(d) {
   const sec = $("spamShareSection");
   if (!sec) return;
   if (!obj(d)) { sec.hidden = true; return; }
-  const pct = v => { const x = numOr(v, null); return x !== null && x >= 0 && x <= 100 ? x : null; };
-  const frac = v => { const x = numOr(v, null); return x !== null && x >= 0 && x <= 1 ? x : null; };
-
-  let groups = Array.isArray(d.groups) ? d.groups.slice(0, 9) : [];
-  if (!groups.length || groups.length > 8 || groups.some(g => typeof g !== "string" || !SS_GROUP.test(g)) ||
-      new Set(groups).size !== groups.length) groups = [];
-
-  // Spam types (optional): up to 8 ids, drawn as stacked areas under the daily spam line.
-  let types = Array.isArray(d.types) ? d.types.slice(0, 9) : [];
-  if (!types.length || types.length > 8 || types.some(g => typeof g !== "string" || !SS_TYPE.test(g)) ||
-      new Set(types).size !== types.length) types = [];
-  const tArr = v => {
-    if (!types.length || !Array.isArray(v) || v.length !== types.length) return null;
-    const a = v.map(pct);
+  const within = (v, lo, hi) => { const x = numOr(v, null); return x !== null && x >= lo && x <= hi ? x : null; };
+  const pct = v => within(v, 0, 100);
+  const names = (v, re) => Array.isArray(v) && v.length <= 8 && new Set(v).size === v.length &&
+    v.every(g => typeof g === "string" && re.test(g)) ? v : [];
+  const list = (v, len, f) => {
+    if (!len || !Array.isArray(v) || v.length !== len) return null;
+    const a = v.map(f);
     return a.every(x => x !== null) ? a : null;
   };
-  // tv (optional): each kind's amount in virtual bytes, same order as t; only kept beside a t.
-  const tvArr = (v, t) => {
-    if (!t || !Array.isArray(v) || v.length !== types.length) return null;
-    const a = v.map(x => { const y = numOr(x, null); return y !== null && y >= 0 && y <= 1e9 ? y : null; });
-    return a.every(x => x !== null) ? a : null;
-  };
+  const groups = names(d.groups, SS_GROUP), types = names(d.types, SS_KIND);
+  const kinds = [...types].sort((a, b) => ssKindRank(a) - ssKindRank(b) || (a < b ? -1 : 1));
+  const order = kinds.map(g => types.indexOf(g));
+  const inOrder = a => a && order.map(i => a[i]);
 
-  // Days: validated, then made dense (one entry per calendar day, null for a missing value)
-  // because the x axis is position in this list.
+  // Days: validated, then made dense (one entry per calendar day), because the x axis is the
+  // position in this list.
   const rows = new Map();
   for (const r of Array.isArray(d.days) ? d.days.slice(0, 3000) : []) {
-    if (!obj(r)) continue;
-    const dn = ssDay(r.d);
+    const dn = obj(r) ? ssDay(r.d) : null;
     if (dn === null) continue;
-    const n = numOr(r.n, 0);
-    const w = pct(r.w), m = pct(r.m);
-    // s2 / c2 are the version shares over the population every other panel counts
-    // (archival and pruned together); s / c are the older rated-good pair. BOTH are kept on
-    // the row: which one the band draws is decided once, for the whole series, below, by
-    // the same rule the line charts use.
-    const shares = v => {
-      if (!Array.isArray(v) || v.length !== groups.length) return null;
-      const t = v.map(pct);
-      return t.every(x => x !== null) ? t : null;
-    };
-    const pos = v => { const x = numOr(v, null); return x !== null && x > 0 ? x : null; };
-    const sRecent = shares(r.s2), sGood = shares(r.s);
-    const t = n > 0 && w !== null ? tArr(r.t) : null;
-    rows.set(dn, { w: n > 0 ? w : null, m: n > 0 ? m : null, n: n > 0 ? n : 0,
-                   sRecent, sGood, cRecent: sRecent ? pos(r.c2) : null,
-                   cGood: sGood ? pos(r.c) : null,
-                   t, tv: tvArr(r.tv, t) });
+    const n = within(r.n, 1, 1e6), w = n === null ? null : pct(r.w);
+    const has = w !== null;
+    // b and z (optional): the day's block size in virtual bytes, and its blocks without spam
+    const b = has ? within(r.b, 1, n * 1e6 + 1) : null, z = has ? within(r.z, 0, n) : null;
+    const t = has ? inOrder(list(r.t, types.length, pct)) : null;
+    const tv = t ? inOrder(list(r.tv, types.length, v => within(v, 0, 1e10))) : null;
+    // s2 / c2 are the version shares over every node answering; s / c the older rated-good pair.
+    // Both are kept: which one is drawn is decided once for the whole series, below.
+    const sRecent = list(r.s2, groups.length, pct), sGood = list(r.s, groups.length, pct);
+    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, t, tv, sRecent, sGood,
+                   cRecent: sRecent && within(r.c2, 1, 1e9), cGood: sGood && within(r.c, 1, 1e9) });
   }
-  const keys = [...rows.keys()].sort((a, b) => a - b);
-  const days = [];
-  if (groups.length && keys.length && keys[keys.length - 1] - keys[0] < 3000) {
-    for (let k = keys[0]; k <= keys[keys.length - 1]; k++) {
-      const r = rows.get(k) || { w: null, m: null, n: 0, sRecent: null, sGood: null,
-                                 cRecent: null, cGood: null, t: null, tv: null };
-      days.push({ date: ssIso(k), ts: k * 86400, w: r.w, m: r.m, n: r.n, t: r.t, tv: r.tv,
-                  sRecent: r.sRecent, sGood: r.sGood, cRecent: r.cRecent, cGood: r.cGood });
-    }
+  const seen = [...rows.keys()].sort((a, b) => a - b), lo = seen[0], hi = seen[seen.length - 1];
+  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, t: null, tv: null,
+                            sRecent: null, sGood: null, cRecent: null, cGood: null };
+  if (seen.length && hi - lo < 3000) {
+    for (let k = lo; k <= hi; k++) days.push({ date: ssIso(k), ts: k * 86400, ...(rows.get(k) || none) });
   }
-  // One basis for the whole band. This axis is UTC days, not hourly samples, so the same
+  const idx = new Map(days.map((x, i) => [x.date, i]));
+  // One basis for the whole version strip. This axis is UTC days, not hourly samples, so the
   // "a week of its own history" rule is 7 here rather than 168.
-  const spamBasis = chooseBasis(days, d => d.sRecent !== null, 7);
-  for (const d of days) {
-    d.s = basisPick(spamBasis, d, d.sRecent, d.sGood);
-    d.c = d.s === null ? null : (d.s === d.sRecent ? d.cRecent : d.cGood);
-    d.sb = d.s === null ? null : (d.s === d.sRecent ? "recent" : "good");
-  }
-  const haveChart = days.filter(x => x.w !== null).length >= 2;
-  const idx = {}; days.forEach((x, i) => { idx[x.date] = i; });
+  const basis = chooseBasis(days, x => x.sRecent !== null, 7);
+  let switchIdx = -1, recent = null;
+  days.forEach((x, i) => {
+    x.s = basisPick(basis, x, x.sRecent, x.sGood);
+    x.c = null;
+    if (x.s === null) return;
+    const now = x.s === x.sRecent;
+    x.c = now ? x.cRecent : x.cGood;
+    if (recent === false && now && switchIdx < 0) switchIdx = i;
+    recent = now;
+  });
 
-  const markers = [];
-  for (const r of haveChart && Array.isArray(d.releases) ? d.releases.slice(0, 40) : []) {
+  // Per day, in stacking order: `sh` the percent of block weight and `vb` the virtual bytes of
+  // each kind, with one more entry at the end for spam on a day that has no split by kind. The
+  // published shares are rounded, so they are scaled to end exactly on the day's total.
+  const blank = kinds.map(() => 0);
+  const cum = [...blank, 0];
+  let haveCum = true, cumB = 0;
+  for (const x of days) {
+    x.sh = x.vb = null;
+    if (x.w !== null) {
+      const sum = x.t ? ssSum(x.t) : 0;
+      const k = sum > 0 && Math.abs(sum - x.w) <= 0.5 ? x.w / sum : 1;
+      x.sh = x.t ? [...x.t.map(v => v * k), 0] : [...blank, x.w];
+      x.vb = x.tv ? [...x.tv, 0] : x.b !== null ? x.sh.map(v => v / 100 * x.b) : null;
+      if (x.vb) x.vb.forEach((v, j) => { cum[j] += v; }); else haveCum = false;
+      cumB += x.b || 0;
+    }
+    x.cum = cum.slice();
+    x.cumB = cumB;
+  }
+  const graded = days.filter(x => x.w !== null);
+  const haveChart = graded.length >= 2;
+
+  const markers = [], eras = [];
+  for (const r of haveChart && Array.isArray(d.releases) ? d.releases.slice(0, 200) : []) {
     if (!obj(r) || typeof r.v !== "string" || !/^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(r.v)) continue;
-    if (typeof r.d === "string" && r.d in idx) markers.push({ v: r.v, date: r.d });
+    if (idx.has(r.d)) markers.push({ v: r.v, i: idx.get(r.d) });
   }
-  const eras = [];
-  for (const r of haveChart && Array.isArray(d.eras) ? d.eras.slice(0, 40) : []) {
+  markers.sort((a, b) => a.i - b.i);
+  for (const r of haveChart && Array.isArray(d.eras) ? d.eras.slice(0, 200) : []) {
     if (!obj(r) || typeof r.name !== "string" || !SS_ERA.test(r.name)) continue;
-    const w = pct(r.w), m = pct(r.m), n = numOr(r.n, null);
-    if (w === null || m === null || n === null || n < 0) continue;
-    if (typeof r.start === "string" && r.start in idx && typeof r.end === "string" && r.end in idx &&
-        idx[r.start] <= idx[r.end]) eras.push({ name: r.name, start: r.start, end: r.end, w, m, n });
+    const w = pct(r.w), n = within(r.n, 0, 1e9);
+    if (w === null || n === null || !idx.has(r.start) || !idx.has(r.end)) continue;
+    const a = idx.get(r.start), b = idx.get(r.end);
+    if (a <= b) eras.push({ name: r.name, a, b, w, m: pct(r.m), n });
   }
-  // First day with version data, and the run of small-sample days that starts there.
+  // The first day with version data, and the run of small-sample days that starts there.
   const smallBelow = numOr(d.small_below, 0);
   const firstS = days.findIndex(x => x.s);
-  let smallEnd = -1, smallMin = 0, smallMax = 0;
-  if (firstS >= 0) {
-    let i = firstS;
-    while (i < days.length && days[i].s && days[i].c !== null && days[i].c < smallBelow) i++;
-    smallEnd = i - 1;
-    if (smallEnd >= firstS) {
-      const cs = days.slice(firstS, smallEnd + 1).map(x => x.c);
-      smallMin = Math.min(...cs); smallMax = Math.max(...cs);
-    }
+  for (let i = firstS; i >= 0 && i < days.length && days[i].c !== null && days[i].c < smallBelow; i++) {
+    days[i].small = true;
   }
-  // Type split only when some day has it. A type is "new" when the earlier days with a split
-  // (at least 8) never showed it above 0.05% and one of the last 7 days shows it at 0.5% or more:
-  // a type nobody has seen before, or an `unknown` jump, is the first sign of a new spam method.
-  const haveTypes = haveChart && days.some(x => x.t);
-  const newTypes = [];
-  if (haveTypes) {
-    const ti = days.map((x, i) => x.t ? i : -1).filter(i => i >= 0);
-    const edge = ti[ti.length - 1] - 7;
-    const base = ti.filter(i => i <= edge), recent = ti.filter(i => i > edge);
-    if (base.length >= 8) {
-      types.forEach((g, gi) => {
-        if (g === "other") return;
-        if (Math.max(...base.map(i => days[i].t[gi])) < 0.05 && Math.max(...recent.map(i => days[i].t[gi])) >= 0.5) newTypes.push(g);
-      });
-    }
+
+  // new_kinds (optional) covers every kind. One bad entry and the whole list is not trusted.
+  let newKinds = null;
+  if (Array.isArray(d.new_kinds) && d.new_kinds.length <= 100) {
+    const a = d.new_kinds.map(r => obj(r) && typeof r.kind === "string" && SS_KIND.test(r.kind) &&
+      ssDay(r.first) !== null && pct(r.share) !== null
+      ? { kind: r.kind, first: r.first, share: pct(r.share) } : null);
+    if (a.every(x => x !== null)) newKinds = a;
   }
-  let last24t = null, last24tv = null;
-  if (haveTypes && obj(d.last24h)) { last24t = tArr(d.last24h.t); last24tv = tvArr(d.last24h.tv, last24t); }
-  const haveTv = haveTypes && (!!last24tv || days.some(x => x.tv));
-  const gv = typeof d.grader_version === "string" && /^[A-Za-z0-9.+_-]{1,64}$/.test(d.grader_version)
-    ? d.grader_version : null;
-  const lb = obj(d.latest_block) ? d.latest_block : null;
-  const height = lb ? numOr(lb.height, null) : null;
-  const btime = lb ? numOr(lb.time, null) : null;
-  // The first day drawn on the wider population, when the series carries both. Named in
-  // the note under the chart, not drawn: a line there reads as one more release marker.
-  // Only ever -1 or one index: sb is "recent" from the chosen switch onward and "good"
-  // before it, and when the wider basis has not earned the switch yet no day carries
-  // "recent" at all, so the note does not mention a switch.
-  let switchIdx = -1, prevBasis = null;
-  for (let i = 0; i < days.length; i++) {
-    if (!days[i].s) continue;
-    if (prevBasis === "good" && days[i].sb === "recent") { switchIdx = i; break; }
-    prevBasis = days[i].sb;
-  }
-  const lastBasis = (() => {
-    for (let i = days.length - 1; i >= 0; i--) if (days[i].s) return days[i].sb;
-    return null;
-  })();
+  const lb = obj(d.latest_block) ? d.latest_block : {};
   SPAM_SERIES = {
-    days, idx, groups: haveChart ? groups : [], markers, eras, haveChart,
-    types: haveTypes ? types : [], newTypes, last24t, last24tv, haveTv, switchIdx, lastBasis,
-    smallBelow, spamBasis,
-    grader: gv, last24: obj(d.last24h) ? frac(d.last24h.share) : null,
-    btime: btime !== null && btime > 0 ? btime : null,
-    height: height !== null && height > 0 ? Math.floor(height) : null,
-    firstPartial: d.first_partial === true, firstS, smallEnd, smallMin, smallMax,
-    cursor: Math.max(0, days.length - 1)
+    days, idx, groups: firstS >= 0 ? groups : [], kinds, colours: ssKindColours(kinds), markers, eras,
+    haveChart, haveB: haveChart && graded.every(x => x.b !== null), haveCum: haveChart && haveCum,
+    firstS, switchIdx, recent, first: graded[0], last: graded[graded.length - 1],
+    firstPartial: d.first_partial === true,
+    grader: typeof d.grader_version === "string" && /^[A-Za-z0-9.+_-]{1,64}$/.test(d.grader_version)
+      ? d.grader_version : null,
+    last24: obj(d.last24h) ? within(d.last24h.share, 0, 1) : null,
+    height: within(lb.height, 1, 1e9), btime: within(lb.time, 1, 1e11),
+    bars: [], cursor: -1, geo: null
   };
   sec.hidden = false;
+  ssSource(SPAM_SERIES);
+  $("ssBody").hidden = !haveChart;
+  if (!haveChart) return;
+  ssAlert(SPAM_SERIES, newKinds);
+  ssFigures(SPAM_SERIES);
+  ssEraTable(SPAM_SERIES);
+  ssHowTo(SPAM_SERIES);
+  ssBind();
+  if ($("ssDaily").open) ssDailyTable();
   drawSpamChart();
 }
 
-function ssBandColour(groups, g) {
-  if (g === "Plumb") return "var(--ss-plumb)";
-  if (g === "other") return "var(--ss-other)";
-  const vers = groups.filter(x => x !== "Plumb" && x !== "other");
-  return SS_BLUES[Math.max(0, SS_BLUES.length - vers.length) + vers.indexOf(g)] || SS_BLUES[SS_BLUES.length - 1];
-}
-function ssSwatch(S, g) {
-  const col = ssBandColour(S.groups, g);
-  const s = ssSvg("svg", { width: 16, height: 12, "aria-hidden": "true" });
-  s.appendChild(ssSvg("rect", { x: 0, y: 1, width: 16, height: 10, fill: col,
-    stroke: (g === "Plumb" || g === "other") ? col : "var(--text-3)", "stroke-width": 0.5 }));
-  if (g === "other") s.appendChild(ssSvg("path", { d: "M0 11L11 0M5 11L16 0", stroke: "var(--surface)", "stroke-width": 1.5 }));
-  return s;
-}
-// Spam type colours depend on the id only, never on rank: known ids are fixed, `unknown` is the
-// red, `other` the muted grey, any other id hashes (FNV-1a) into the same 8-colour palette.
-const SS_TYPE_FIXED = { "inscription": 1, "fake-multisig": 2, "fake-multisig-padded": 3, "opreturn-data": 4,
-  "witness-data": 5, "fake-multisig-equal": 6, "runes": 7, "bare-multisig": 8 };
-function ssTypeColour(S, g) {
-  if (g === "unknown") return "var(--ss-unknown)";
-  if (g === "other") return "var(--ss-tother)";
-  let k = Object.prototype.hasOwnProperty.call(SS_TYPE_FIXED, g) ? SS_TYPE_FIXED[g] : 0;
-  if (!k) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < g.length; i++) { h ^= g.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-    k = 1 + h % 8;
+// Average of f over days, weighted by block size (by block count when the file has no sizes).
+function ssAvg(S, days, f) {
+  let a = 0, w = 0;
+  for (const x of days) {
+    const k = S.haveB ? x.b : x.n;
+    a += f(x) * k; w += k;
   }
-  return "var(--ss-t" + k + ")";
+  return w > 0 ? a / w : null;
 }
-function ssTypeSwatch(S, g) {
-  const col = ssTypeColour(S, g);
-  const s = ssSvg("svg", { width: 16, height: 12, "aria-hidden": "true" });
-  s.appendChild(ssSvg("rect", { x: 0, y: 1, width: 16, height: 10, fill: col }));
-  if (g === "other") s.appendChild(ssSvg("path", { d: "M0 11L11 0M5 11L16 0", stroke: "var(--surface)", "stroke-width": 1.5 }));
-  return s;
+const ssGraded = (S, a, b) => S.days.slice(Math.max(0, a), b + 1).filter(x => x.w !== null);
+
+// "yesterday", or the date when the newest whole day of data is an older one.
+const ssWhen = S => S.last.ts === Math.floor(Date.now() / 864e5) * 86400 - 86400
+  ? "yesterday" : "on " + ssDate(S.last.date);
+
+function ssFigures(S) {
+  const L = S.last, li = S.idx.get(L.date), week = ssGraded(S, li - 7, li - 1), when = ssWhen(S);
+  const before = v => v === null ? "" : ssPc(v) + " in the week before";
+  const figs = [[ssPc(L.w), "of block space was spam " + when, before(ssAvg(S, week, x => x.w))]];
+  if (S.haveCum) {
+    const spam = ssSum(L.cum);
+    figs.push([ssSize(spam), "of spam to store on a full archival node",
+      "at least, since " + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + " of all block data" : "") +
+      " · +" + ssSize(ssSum(L.vb)) + " " + when]);
+  }
+  if (L.z !== null) {
+    const zs = week.filter(x => x.z !== null), n = ssSum(zs.map(x => x.n));
+    figs.push([ssPc(100 * L.z / L.n), "of blocks had no spam " + when,
+      before(n ? 100 * ssSum(zs.map(x => x.z)) / n : null)]);
+  }
+  if (L.b !== null) {
+    const bs = week.filter(x => x.b !== null), n = ssSum(bs.map(x => x.n));
+    figs.push([ssPc(L.b / L.n / 1e4), "average block fullness " + when,
+      before(n ? ssSum(bs.map(x => x.b)) / n / 1e4 : null)]);
+  }
+  $("ssFigs").replaceChildren(...figs.map(([v, k, note]) =>
+    el("div", null, el("b", null, v), el("span", null, k), el("small", null, note))));
 }
-function ssLegend(S) {
-  const items = [];
-  const add = (svg, text) => items.push(el("li", null, svg, el("span", null, text)));
-  for (const g of S.groups) add(ssSwatch(S, g), ssGroupLabel(g));
-  if (S.types.length) {
-    items.push(el("li", { class: "brk", "aria-hidden": "true" }));
-    items.push(el("li", { class: "lbl" }, "spam by kind:"));
-    for (const g of S.types) {
-      add(ssTypeSwatch(S, g), ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : ""));
-      if (S.newTypes.includes(g)) items[items.length - 1].classList.add("ss-unk");
-    }
-    items.push(el("li", { class: "brk", "aria-hidden": "true" }));
+
+// The alert line, and each kind's status for the legend. With new_kinds missing or unusable the
+// page checks the last 7 days itself, over the kinds the file names: never above 0.05% before
+// (on at least 8 days), then 0.5% or more.
+function ssAlert(S, newKinds) {
+  const { days, kinds } = S;
+  const split = days.map((x, i) => x.t ? i : -1).filter(i => i >= 0);
+  const edge = split[split.length - 1] - 7;
+  let fresh = newKinds;
+  if (!fresh) {
+    fresh = [];
+    const base = split.filter(i => i <= edge), late = split.filter(i => i > edge);
+    kinds.forEach((g, j) => {
+      if (g === "other" || base.length < 8 || base.some(i => days[i].t[j] >= 0.05)) return;
+      const hit = late.find(i => days[i].t[j] >= 0.5);
+      if (hit !== undefined) {
+        fresh.push({ kind: g, first: days[hit].date, share: Math.max(...late.map(i => days[i].t[j])) });
+      }
+    });
   }
-  let s = ssSvg("svg", { width: 18, height: 12, "aria-hidden": "true" });
-  s.appendChild(ssSvg("line", { x1: 0, x2: 18, y1: 6, y2: 6, stroke: "var(--beacon)", "stroke-width": 2.5, "stroke-linecap": "round" }));
-  add(s, "Spam share of block weight (daily, weighted)");
-  s = ssSvg("svg", { width: 18, height: 12, "aria-hidden": "true" });
-  s.appendChild(ssSvg("line", { x1: 0, x2: 18, y1: 6, y2: 6, stroke: "var(--text-2)", "stroke-width": 1.5 }));
-  add(s, "Era weighted average");
-  if (S.markers.length) {
-    s = ssSvg("svg", { width: 18, height: 12, "aria-hidden": "true" });
-    s.appendChild(ssSvg("line", { x1: 9, x2: 9, y1: 0, y2: 12, stroke: "var(--text-2)", "stroke-width": 1.5, "stroke-dasharray": "3 2" }));
-    add(s, "Dashed line: version first seen by the census");
+  const isNew = new Map(fresh.map(r => [r.kind, r.first]));
+
+  S.status = kinds.map((g, j) => {
+    if (isNew.has(g)) return { text: "new since " + ssDate(isNew.get(g)), fresh: true };
+    if (!split.length) return { text: "" };
+    const peak = Math.max(...split.map(i => days[i].t[j]));
+    if (peak < 1) return { text: peak >= 0.05 ? "never above " + ssPc(peak) : "under 0.1%" };
+    const now = ssAvg(S, ssGraded(S, days.length - 7, days.length - 1).filter(x => x.t), x => x.t[j]);
+    const state = now === null ? "" : now >= 1 ? "now " + ssPc(now)
+      : "quiet since " + ssDate(days[split.filter(i => days[i].t[j] >= 1).pop()].date);
+    return { text: "peak " + ssPc(peak) + (state && ", " + state), state };
+  });
+
+  const box = $("ssAlert");
+  box.classList.toggle("new", fresh.length > 0);
+  box.hidden = split.length < 9 && !fresh.length;    // too little history to say anything
+  if (fresh.length) {
+    box.replaceChildren(el("strong", null, fresh.length > 1 ? "New spam kinds: " : "New spam kind: "),
+      ssAnd(fresh.map(r => (r.kind === "unknown" ? "spam that cesspool.lol has no name for yet"
+        : ssKindName(r.kind).toLowerCase()) + ", since " + ssDate(r.first) + ", up to " +
+        ssPc(r.share) + " of a day's block space" +
+        (kinds.includes(r.kind) ? "" : " (part of “everything else” in the chart)"))) + ".");
+    return;
   }
-  if (S.smallEnd >= S.firstS && S.firstS >= 0) {
-    s = ssSvg("svg", { width: 16, height: 12, "aria-hidden": "true" });
-    s.appendChild(ssSvg("rect", { x: 0, y: 1, width: 16, height: 10, fill: "var(--surface-2)", stroke: "var(--text-3)", "stroke-width": 0.5 }));
-    s.appendChild(ssSvg("path", { d: "M-2 11L9 0M3 13L16 0M9 13L18 4", stroke: "var(--text-3)", "stroke-width": 1 }));
-    add(s, "Hatched: small census sample (" + fmt(S.smallMin) + " to " + fmt(S.smallMax) +
-      " nodes), before " + S.days[S.smallEnd + 1 < S.days.length ? S.smallEnd + 1 : S.smallEnd].date);
+  const span = newKinds ? 14 : 7;
+  let text = "No new spam kind in the " + (ssWhen(S) === "yesterday" ? "last " + span + " days."
+    : span + " days to " + ssDate(S.last.date) + ".");
+  // The kind that was the latest to reach 5% of a day's block space. One that was already there
+  // on the first day has no known start.
+  let latest = null;
+  kinds.forEach((g, j) => {
+    if (g === "other") return;
+    const i = split.find(k => days[k].t[j] >= 5);
+    if (i !== undefined && i !== split[0] && (!latest || i > latest.i)) latest = { g, j, i };
+  });
+  if (latest) {
+    const rel = S.markers.filter(m => m.i <= latest.i).pop(), n = rel ? latest.i - rel.i : 0;
+    text += " The latest to pass 5% of block space was " + ssKindName(latest.g).toLowerCase() + ", on " +
+      ssDate(days[latest.i].date) + (!rel ? "" : n === 0 ? ", the day " + rel.v + " was first seen"
+        : ", " + n + (n === 1 ? " day" : " days") + " after " + rel.v) + ".";
+    const st = S.status[latest.j].state;
+    if (st) text += " " + st[0].toUpperCase() + st.slice(1) + ".";
   }
-  $("ssLegend").replaceChildren(...items);
+  box.replaceChildren(text);
+}
+
+// ---- the chart ----
+// Text widths come from a canvas, so labels can be placed before anything is drawn.
+let ssCanvas = null;
+function ssTextWidth(text, bold) {
+  if (!ssCanvas) ssCanvas = document.createElement("canvas").getContext("2d");
+  if (!ssCanvas) return text.length * 7;
+  ssCanvas.font = (bold ? "600 " : "") + "12px " + getComputedStyle($("ssHost")).fontFamily;
+  return ssCanvas.measureText(text).width;
+}
+// Round axis steps, about n of them, from 0 to at least max.
+function ssScale(max, n) {
+  const raw = max / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].find(m => m * p >= raw * 0.999) * p;
+  return Array.from({ length: Math.ceil(max / step - 1e-6) + 1 }, (_, i) => +(i * step).toPrecision(6));
+}
+
+// The bars on screen: one per day, or one per week (counted back from the newest day, so only
+// the oldest can be short) when a day would be under 2 px wide.
+function ssBars(S, from, size) {
+  const out = [];
+  for (let b = S.days.length - 1; b >= from; b -= size) {
+    const a = Math.max(from, b - size + 1);
+    const ds = S.days.slice(a, b + 1), gs = ds.filter(x => x.w !== null), vs = ds.filter(x => x.s);
+    const mean = (xs, k) => xs.length && xs.every(x => x[k])
+      ? xs[0][k].map((_, j) => ssSum(xs.map(x => x[k][j])) / xs.length) : null;
+    out.push({
+      a, b, days: gs.length, n: ssSum(gs.map(x => x.n)), w: ssAvg(S, gs, x => x.w),
+      sh: gs.length ? gs[0].sh.map((_, j) => ssAvg(S, gs, x => x.sh[j])) : null,
+      vb: mean(gs, "vb"),                                           // average per day
+      size: gs.length && S.haveB ? ssSum(gs.map(x => x.b)) / gs.length : null,
+      z: gs.length && gs.every(x => x.z !== null) ? ssSum(gs.map(x => x.z)) : null,
+      cum: ds[ds.length - 1].cum,
+      s: mean(vs, "s"), c: vs.length ? vs[vs.length - 1].c : null, small: vs.length > 0 && vs.every(x => x.small)
+    });
+  }
+  return out.reverse();
 }
 
 function drawSpamChart() {
-  const S = SPAM_SERIES, box = $("ssHost");
-  if (!box || !S) return;
-  const days = S.days, N = days.length;
-  const chartEls = ["ssLegend", "ssHost", "ssReadout", "ssHint", "ssEras"];
-  for (const id of chartEls) { const e = $(id); if (e) e.hidden = !S.haveChart; }
-  drawSpamHeadline(S);
-  if (!S.haveChart) { box.replaceChildren(); return; }
+  const S = SPAM_SERIES, box = $("ssChart");
+  if (!box || !S || !S.haveChart) return;
+  const days = S.days, total = days.length;
+  const can = { share: true, vol: S.haveB, cum: S.haveCum };
+  if (!can[SS_VIEW.mode]) SS_VIEW.mode = "share";
+  if (SS_VIEW.range >= total) SS_VIEW.range = 0;
+  const mode = SS_VIEW.mode;
+  for (const b of $("ssMode").children) {
+    b.hidden = !can[b.dataset.v];
+    b.setAttribute("aria-pressed", String(b.dataset.v === mode));
+  }
+  for (const b of $("ssRange").children) {
+    b.hidden = +b.dataset.v >= total;
+    b.setAttribute("aria-pressed", String(+b.dataset.v === SS_VIEW.range));
+  }
+  $("ssMode").hidden = !can.vol && !can.cum;
+  $("ssRange").hidden = total <= 30;
 
-  const W = Math.max(280, Math.floor(numOr(box.clientWidth, 0) || 600));
-  const narrow = W < 520;
-  const ml = narrow ? 32 : 40, mr = narrow ? 6 : 12, mt = 40, mb = 26;
-  const pw = W - ml - mr;
-  const hTop = narrow ? 130 : 170, hBot = narrow ? 150 : 190, gap = 40;
-  const H = mt + hTop + gap + hBot + mb;
-  const top = { y: mt, h: hTop }, bot = { y: mt + hTop + gap, h: hBot };
-  const spamMax = Math.max(...days.map(x => x.w === null ? 0 : x.w));
-  const ymax = Math.max(10, Math.ceil(spamMax / 10) * 10);
-  const X = i => ml + i / (N - 1) * pw;
-  const Ys = v => top.y + top.h * (1 - v / ymax);
-  const Yv = v => bot.y + bot.h * (1 - v / 100);
-  const step = pw / (N - 1);
+  const W = Math.max(240, Math.floor(numOr(box.clientWidth, 0) || 600));
+  const wide = W >= SS_WIDE, from = SS_VIEW.range ? total - SS_VIEW.range : 0, N = total - from;
+  const ml = wide ? 156 : 40, mr = wide ? 122 : 2, pw = W - ml - mr;
+  const st = pw / N, size = st < 2 ? 7 : 1;
+  const X = i => ml + (i - from) * st;
+  const bars = ssBars(S, from, size);
+  const slot = st * size, gap = slot > 5 ? 2 : slot > 3 ? 1 : 0.4;
+  const barX = q => X(q.a), barW = q => Math.max(0.6, (q.b - q.a + 1) * st - gap);
+
+  // scale: percent, or MB / GB
+  const tops = bars.map(q => mode === "cum" ? ssSum(q.cum) : !q.sh ? 0
+    : mode === "share" ? q.w : Math.max(q.size, ssSum(q.vb)));
+  let max = Math.max(...tops);
+  // A few very large days would flatten every other bar, so volume is cut off above them.
+  if (mode === "vol") {
+    const cut = [...tops].sort((a, b) => a - b)[Math.floor(tops.length * 0.88)] * 1.35;
+    if (cut > 0) max = Math.min(max, cut);
+  }
+  const unit = mode === "share" ? 1 : max >= 2e9 ? 1e9 : 1e6;
+  const ticks = ssScale(Math.max(max / unit, mode === "share" ? 4 : 0.01), 4);
+  const ymax = ticks[ticks.length - 1];
+  const over = i => tops[i] / unit > ymax * 1.001;
+
+  // Release names: newest first, each on the lower row if it fits, else on the upper one. With
+  // no room on either, the line still marks it and the details box names it.
+  const levels = [[], []], tags = [];
+  for (const m of S.markers.filter(m => m.i >= from).reverse()) {
+    const half = ssTextWidth(m.v, true) / 2, x = X(m.i), c = clamp(x, half, W - half);
+    const row = levels.findIndex(r => r.every(([p, q]) => c + half + 5 < p || c - half - 5 > q));
+    if (row >= 0) levels[row].push([c - half, c + half]);
+    tags.push({ v: m.v, x, c, row });
+  }
+  const yAvg = (wide ? 0 : 20) + levels.filter(r => r.length).length * 15 + 14;
+  const T = yAvg + (mode === "share" ? 8 : -2), ht = wide ? 250 : 200;
+  const strip = S.groups.length > 0, vh = strip ? 112 : 0;
+  const vy = T + ht + (strip ? (wide ? 26 : 34) : 0), yb = vy + vh, H = yb + 24;
+  const Y = v => T + ht * (1 - clamp(v, 0, ymax) / ymax);
   const f = v => v.toFixed(1);
-  const halo = SS_STYLE.halo;
 
-  const svg = ssSvg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img",
-    "aria-label": "Daily spam share of block weight" + (S.types.length ? " split by spam kind" : "") +
-      ", with each era's average, above stacked node version shares, " +
-      days[0].date + " to " + days[N - 1].date });
-  const defs = ssSvg("defs");
-  const pat = ssSvg("pattern", { id: "ssHatch", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
-  pat.appendChild(ssSvg("line", { x1: 0, y1: 0, x2: 0, y2: 6, stroke: "var(--surface)", "stroke-width": 2.5 }));
-  defs.appendChild(pat);
-  const patO = ssSvg("pattern", { id: "ssHatchO", width: 4, height: 4, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
-  patO.appendChild(ssSvg("line", { x1: 0, y1: 0, x2: 0, y2: 4, stroke: "var(--surface)", "stroke-width": 1.5 }));
-  defs.appendChild(patO);
-  svg.appendChild(defs);
-
-  const yaxis = (ticks, Y) => ticks.forEach(t => {
-    svg.appendChild(ssSvg("line", { x1: ml, x2: ml + pw, y1: Y(t), y2: Y(t), stroke: "var(--line-soft)", "stroke-width": 1 }));
-    svg.appendChild(ssSvg("text", { x: ml - 5, y: Y(t) + 3.5, "text-anchor": "end", class: "ch-axis" }, t + "%"));
-  });
-  const ticksSpam = []; for (let t = 0; t <= ymax; t += ymax > 40 ? 20 : 10) ticksSpam.push(t);
-  yaxis(ticksSpam, Ys);
-  yaxis([0, 50, 100], Yv);
-  const title = (y, text) => svg.appendChild(ssSvg("text", { x: ml, y, "text-anchor": "start", class: "ch-axis", style: halo }, text));
-  title(top.y - 6, "Spam share (weighted)");
-  title(bot.y - 6, S.lastBasis === "recent"
-    ? "Share of nodes answering, by version"
-    : "Share of rated-good nodes by version");
-
-  // x ticks: the 1st and 15th of each month, as many as fit
-  const yb = bot.y + bot.h;
-  let lastX = -1e9;
-  days.forEach((x, i) => {
-    const dom = +x.date.slice(8);
-    if (dom !== 1 && dom !== 15) return;
-    const px = X(i);
-    if (px - lastX < (narrow ? 56 : 72) || px < ml + 14 || px > ml + pw - 14) return;
-    lastX = px;
-    svg.appendChild(ssSvg("line", { x1: px, x2: px, y1: yb, y2: yb + 4, stroke: "var(--text-3)" }));
-    svg.appendChild(ssSvg("text", { x: px, y: yb + 17, "text-anchor": "middle", class: "ch-axis" }, ssLabel(x.date)));
-  });
-  svg.appendChild(ssSvg("line", { x1: ml, x2: ml + pw, y1: yb, y2: yb, stroke: "var(--text-3)" }));
-
-  // stacked version areas, one run per stretch of days that have version data
-  const gAreas = ssSvg("g");
-  const runs = [];
-  days.forEach((x, i) => {
-    if (!x.s) return;
-    const r = runs[runs.length - 1];
-    if (r && r.b === i - 1) r.b = i; else runs.push({ a: i, b: i });
-  });
-  const cum = days.map(() => 0);
-  S.groups.forEach((g, gi) => {
-    for (const r of runs) {
-      const tp = [], bt = [];
-      const lo = r.a === r.b ? -step / 2 : 0, hi = r.a === r.b ? step / 2 : 0;
-      for (let i = r.a; i <= r.b; i++) {
-        const b0 = cum[i]; cum[i] = b0 + days[i].s[gi];
-        tp.push([X(i) + (i === r.a ? lo : 0) + (i === r.b ? hi : 0), Yv(cum[i])]);
-        bt.push([X(i) + (i === r.a ? lo : 0) + (i === r.b ? hi : 0), Yv(b0)]);
-      }
-      const pts = p => p[0].toFixed(1) + " " + p[1].toFixed(1);
-      const dpath = "M" + tp.map(pts).join("L") + "L" + bt.reverse().map(pts).join("L") + "Z";
-      const thin = g === "Plumb" || g === "other";
-      const col = ssBandColour(S.groups, g);
-      const a = ssSvg("path", { d: dpath, fill: col, stroke: thin ? col : "var(--surface)",
-        "stroke-width": thin ? 1.6 : 1.5, "stroke-linejoin": "round" });
-      a.appendChild(ssSvg("title", null, ssGroupLabel(g)));
-      gAreas.appendChild(a);
-      if (g === "other") gAreas.appendChild(ssSvg("path", { d: dpath, fill: "url(#ssHatchO)", stroke: "none" }));
+  const svg = ssSvg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, "aria-hidden": "true" });
+  const add = (name, attrs, text) => { const e = ssSvg(name, attrs, text); svg.appendChild(e); return e; };
+  const title = (y, a, b, c) => {
+    if (wide) {
+      add("text", { x: 0, y: y + 12, class: "nm" }, a);
+      add("text", { x: 0, y: y + 28 }, b);
+      if (c) add("text", { x: 0, y: y + 44 }, c);
+    } else {
+      add("text", { x: 0, y: y - 8 }).append(ssSvg("tspan", { class: "nm" }, a), ", " + b + (c ? ", " + c : ""));
     }
+  };
+  const big = unit === 1e9 ? "GB" : "MB";
+  const [name, sub] = mode === "share" ? ["All spam", "% of block weight"]
+    : mode === "vol" ? ["All block data", big + " per day"] : ["Spam so far", big + " since " + ssDate(S.first.date)];
+  title(wide ? T : 20, name, sub, size > 1 ? "weekly" : "");
+  for (const t of ticks) {
+    add("line", { x1: ml, x2: ml + pw, y1: Y(t), y2: Y(t), stroke: "var(--line-soft)" });
+    add("text", { x: ml - 6, y: Y(t) + 4, "text-anchor": "end" }, fmt(t) + (mode === "share" ? "%" : ""));
+  }
+
+  // stacked bars, one path per kind
+  const bands = [...S.kinds.map(g => S.colours.get(g)), "var(--ss-nosplit)"];
+  if (mode === "vol") bands.push("var(--ss-rest)");
+  const values = bars.map(q => mode === "share" ? q.sh : mode === "cum" ? q.cum
+    : q.vb && [...q.vb, Math.max(0, q.size - ssSum(q.vb))]);
+  const base = bars.map(() => 0);
+  bands.forEach((fill, j) => {
+    let p = "";
+    bars.forEach((q, i) => {
+      if (!values[i]) return;
+      const y0 = Y(base[i]); base[i] += values[i][j] / unit;
+      const h = y0 - Y(base[i]);
+      if (h > 0.15) p += "M" + f(barX(q)) + " " + y0.toFixed(2) + "h" + f(barW(q)) + "v" + (-h).toFixed(2) + "h" + f(-barW(q)) + "z";
+    });
+    if (p) add("path", { d: p, fill });
   });
-  svg.appendChild(gAreas);
-  // days without version data
-  let gi0 = 0;
-  while (gi0 < N) {
-    if (days[gi0].s) { gi0++; continue; }
-    let gi1 = gi0; while (gi1 + 1 < N && !days[gi1 + 1].s) gi1++;
-    const x0 = gi0 === 0 ? X(0) : X(gi0) - step / 2, x1 = gi1 === N - 1 ? X(N - 1) : X(gi1) + step / 2;
-    svg.appendChild(ssSvg("rect", { x: x0, y: bot.y, width: Math.max(0, x1 - x0), height: bot.h, fill: "var(--surface-2)", opacity: 0.55 }));
-    if (gi0 === 0 && x1 - x0 > 56) {
-      svg.appendChild(ssSvg("text", { x: (x0 + x1) / 2, y: bot.y + bot.h / 2 - 4, "text-anchor": "middle", class: "ch-axis" }, "no census"));
-      svg.appendChild(ssSvg("text", { x: (x0 + x1) / 2, y: bot.y + bot.h / 2 + 9, "text-anchor": "middle", class: "ch-axis" }, "data yet"));
-    }
-    gi0 = gi1 + 1;
-  }
-  // small census sample
-  if (S.firstS >= 0 && S.smallEnd >= S.firstS) {
-    const hx0 = X(S.firstS), hx1 = Math.min(ml + pw, X(S.smallEnd + 1));
-    svg.appendChild(ssSvg("rect", { x: hx0, y: bot.y, width: Math.max(0, hx1 - hx0), height: bot.h, fill: "url(#ssHatch)", opacity: 0.85 }));
-    svg.appendChild(ssSvg("line", { x1: hx1, x2: hx1, y1: bot.y, y2: bot.y + bot.h, stroke: "var(--surface)", "stroke-width": 1.5 }));
-  }
-
-  // spam share split by type: stacked areas under the spam line (same total height), one run per
-  // stretch of days that have a split; days without one keep the plain line
-  if (S.types.length) {
-    const tr = [];
-    days.forEach((x, i) => {
-      if (!x.t) return;
-      const r = tr[tr.length - 1];
-      if (r && r.b === i - 1) r.b = i; else tr.push({ a: i, b: i });
-    });
-    // the per-type values are rounded; scale so the stack ends exactly on the line when it is that close
-    const kk = days.map(x => {
-      if (!x.t) return 1;
-      const sum = x.t.reduce((p, q) => p + q, 0);
-      return sum > 0 && Math.abs(sum - x.w) <= 0.5 ? x.w / sum : 1;
-    });
-    const gT = ssSvg("g");
-    const tc = days.map(() => 0);
-    S.types.forEach((g, gi) => {
-      for (const r of tr) {
-        const tp = [], bt = [];
-        const half = r.a === r.b ? step / 2 : 0;
-        for (let i = r.a; i <= r.b; i++) {
-          const b0 = tc[i]; tc[i] = b0 + days[i].t[gi] * kk[i];
-          const xa = X(i) - (i === r.a ? half : 0), xb = X(i) + (i === r.b ? half : 0);
-          tp.push([xa, Ys(Math.min(tc[i], ymax))], [xb, Ys(Math.min(tc[i], ymax))]);
-          bt.push([xa, Ys(Math.min(b0, ymax))], [xb, Ys(Math.min(b0, ymax))]);
-        }
-        const pts = p => p[0].toFixed(1) + " " + p[1].toFixed(1);
-        const dpath = "M" + tp.map(pts).join("L") + "L" + bt.reverse().map(pts).join("L") + "Z";
-        const col = ssTypeColour(S, g);
-        const a = ssSvg("path", { d: dpath, fill: col, stroke: col, "stroke-width": 0.6, "stroke-linejoin": "round",
-          "fill-opacity": 0.9 });
-        a.appendChild(ssSvg("title", null, "spam: " + ssTypeLabel(g)));
-        gT.appendChild(a);
-        if (g === "other") gT.appendChild(ssSvg("path", { d: dpath, fill: "url(#ssHatchO)", stroke: "none" }));
-      }
-    });
-    svg.appendChild(gT);
-  }
-
-  // era step lines with their weighted average
-  for (const e of S.eras) {
-    const a = S.idx[e.start], b = S.idx[e.end], y = Ys(e.w);
-    svg.appendChild(ssSvg("line", { x1: X(a), x2: X(b) + (b === N - 1 ? 0 : step), y1: y, y2: y,
-      stroke: "var(--text-2)", "stroke-width": 1.5 }));
-    if ((b - a + 1) * step > 30) {
-      svg.appendChild(ssSvg("text", { x: X(a) + 3, y: y > top.y + 14 ? y - 4 : y + 12, "text-anchor": "start",
-        style: SS_STYLE.era }, f(e.w) + "%"));
-    }
-  }
-  // spam line, broken at days without blocks
-  let dp = "", pen = false;
-  days.forEach((x, i) => {
-    if (x.w === null) { pen = false; return; }
-    dp += (pen ? "L" : "M") + X(i).toFixed(1) + " " + Ys(x.w).toFixed(1); pen = true;
-  });
-  svg.appendChild(ssSvg("path", { d: dp, fill: "none", stroke: "var(--beacon)", "stroke-width": 2,
-    "stroke-linejoin": "round", "stroke-linecap": "round" }));
-
-  // release markers through both panels
-  S.markers.forEach((m, k) => {
-    const x = X(S.idx[m.date]);
-    svg.appendChild(ssSvg("line", { x1: x, x2: x, y1: mt - 2, y2: yb, stroke: "var(--text-2)", "stroke-width": 1.5, "stroke-dasharray": "4 3" }));
-    let anchor = "middle", tx = x;
-    if (x + 18 > W - 2) { anchor = "end"; tx = Math.min(x + 3, W - 2); }
-    svg.appendChild(ssSvg("text", { x: tx, y: (mt - 20) + (k % 2) * 12 + 7, "text-anchor": anchor, class: "ch-axis",
-      style: halo + ";fill:var(--text-2);font-weight:600" }, m.v));
+  bars.forEach((q, i) => {
+    if (over(i)) add("path", { d: "M" + f(barX(q) + barW(q) / 2 - 3.5) + " " + (T - 2) + "l3.5 -5l3.5 5z", fill: "var(--text-2)" });
   });
 
-  // cursor
-  const cur = ssSvg("g", { "pointer-events": "none" });
-  const cl = ssSvg("line", { y1: mt - 2, y2: yb, stroke: "var(--text)", "stroke-width": 1 });
-  const dot = ssSvg("circle", { r: 4.5, fill: "var(--beacon)", stroke: "var(--surface)", "stroke-width": 2 });
-  cur.appendChild(cl); cur.appendChild(dot); svg.appendChild(cur);
-  S.parts = { cl, dot, X, Ys, ml, pw, svg };
-
-  box.replaceChildren(svg);
-  ssPlace();
-  if (!box.dataset.ssBound) {
-    box.dataset.ssBound = "1";
-    const setFromEvent = ev => {
-      const T = SPAM_SERIES; if (!T || !T.parts) return;
-      const r = T.parts.svg.getBoundingClientRect();
-      const n = T.days.length;
-      T.cursor = clamp(Math.round((ev.clientX - r.left - T.parts.ml) / T.parts.pw * (n - 1)), 0, n - 1);
-      ssPlace();
-    };
-    box.addEventListener("pointermove", setFromEvent);
-    box.addEventListener("pointerdown", setFromEvent);
-    box.addEventListener("keydown", ev => {
-      const T = SPAM_SERIES; if (!T || !T.parts) return;
-      const k = ev.key, n = T.days.length;
-      let i = T.cursor;
-      if (k === "ArrowLeft") i -= 1; else if (k === "ArrowRight") i += 1;
-      else if (k === "PageUp") i -= 7; else if (k === "PageDown") i += 7;
-      else if (k === "Home") i = 0; else if (k === "End") i = n - 1; else return;
-      ev.preventDefault();
-      T.cursor = clamp(i, 0, n - 1);
-      ssPlace();
-    });
-  }
-
-  ssLegend(S);
-  ssEraTable(S);
-  // Thin-series note, computed from the data.
-  //
-  // The peaks SKIP the hatched days -- the run at the start of the series where the census
-  // knew fewer than small_below nodes. "other (hatched grey) peaks at 100.0%" was literally
-  // true and completely misleading: it was 100% of about 30 nodes on the first day the
-  // census ran, before any of this chain's releases existed. The software table already
-  // drops peak shares under 50 nodes for exactly this reason; this is the same rule in the
-  // same place, applied to the same kind of claim.
-  const pi = S.groups.indexOf("Plumb"), oi = S.groups.indexOf("other");
-  let pm = 0, om = 0, skipped = 0;
-  for (let i = 0; i < days.length; i++) {
-    const x = days[i];
-    if (!x.s) continue;
-    if (S.firstS >= 0 && i >= S.firstS && i <= S.smallEnd) { skipped++; continue; }
-    if (pi >= 0) pm = Math.max(pm, x.s[pi]);
-    if (oi >= 0) om = Math.max(om, x.s[oi]);
-  }
-  const bits = [];
-  if (S.groups.includes("Plumb")) bits.push("Plumb (violet) peaks at " + pm.toFixed(1) + "% of nodes");
-  if (S.groups.includes("other")) bits.push((bits.length ? "other (hatched grey)" : "Other (hatched grey)") + " at " + om.toFixed(1) + "%");
-  if (bits.length && skipped > 0) {
-    bits[bits.length - 1] += " (ignoring the " + fmt(skipped) +
-      " hatched small-sample day" + (skipped === 1 ? "" : "s") + ", where a share off a " +
-      "handful of nodes says nothing)";
-  }
-  const thin = pm < 10 && om < 10 && bits.length;
-  const tnote = !S.types.length ? "" :
-    "Spam is split by kind where cesspool.lol names it; unknown (red) is spam it has no kind for, so a jump there, or a kind that was never seen before, is the first sign of a new spam method." +
-    (S.newTypes.length ? " New in the last 7 days: " + S.newTypes.map(ssTypeLabel).join(", ") + "." : "") +
-    " Days without a split show the plain line. " +
-    (S.haveTv ? "Amounts by kind are in virtual bytes (block weight / 4), the block space used; the bytes on disk can be up to 4x higher for witness data. " : "");
-  $("ssHint").textContent = tnote + (bits.length ?bits.join(" and ") + (thin
-    ? ", so both are thin bands at the very top of the stack, drawn with their own colour outline. "
-    : ". ") : "") + "Exact values are in the readout." +
-    (S.firstS > 0 ? " No version data before " + days[S.firstS].date + "." : "") +
-    (S.switchIdx > 0
-      ? " From " + days[S.switchIdx].date + " the version shares count every node answering, " +
-        "pruned nodes included; before that, only the nodes the seeder rated good. A small " +
-        "step on that day is the change of measurement, not of adoption."
-      : " The lower panel counts the nodes the seeder rates good, which excludes pruned " +
-        "nodes" + (S.spamBasis && S.spamBasis.run > 0
-          ? "; the seed has published the same split over every node answering for " +
-            fmt(S.spamBasis.run) + " day" + (S.spamBasis.run === 1 ? "" : "s") + " so far, " +
-            "and this panel switches to it once there is a week of it rather than splicing " +
-            "a short tail onto the end"
-          : "") + ".");
-}
-
-function ssPlace() {
-  const S = SPAM_SERIES;
-  if (!S || !S.parts) return;
-  const i = S.cursor, x = S.parts.X(i), d = S.days[i];
-  S.parts.cl.setAttribute("x1", x); S.parts.cl.setAttribute("x2", x);
-  S.parts.dot.setAttribute("cx", x);
-  if (d.w === null) S.parts.dot.setAttribute("visibility", "hidden");
-  else { S.parts.dot.removeAttribute("visibility"); S.parts.dot.setAttribute("cy", S.parts.Ys(d.w)); }
-  ssReadout(S, d, i);
-}
-
-function ssReadout(S, d, i) {
-  const hd = el("div", { class: "hd" });
-  hd.append(el("span", { class: "date" }, d.date + (i === 0 && S.firstPartial ? " (partial day)" : "")));
-  const mk = S.markers.find(m => m.date === d.date);
-  if (mk) hd.append(el("span", { class: "note" }, "first seen by the census: " + mk.v));
-  if (d.s && i >= S.firstS && i <= S.smallEnd) hd.append(el("span", { class: "note" }, "small census sample (" + fmt(d.c) + " nodes)"));
-  else if (d.c !== null) hd.append(el("span", { class: "note" }, fmt(d.c) +
-    (d.sb === "recent" ? " nodes answering" : " rated-good nodes")));
-  const sp = el("div", { class: "spam" });
-  if (d.w === null) sp.append(el("span", null, "no graded blocks this day"));
-  else {
-    sp.append(el("span", null, el("b", null, ssP1(d.w) + "%"), " spam, weighted"),
-      el("span", null, el("b", null, ssP1(d.m) + "%"), " per-block mean, " + fmt(d.n) + " blocks"));
-  }
-  const ul = el("ul");
-  S.groups.forEach((g, gi) => {
-    const v = d.s ? d.s[gi] : null;
-    ul.append(el("li", null, ssSwatch(S, g), el("b", null, v === null ? "no data" : ssP1(v) + "%"),
-      el("i", null, g)));
-  });
-  const parts = [hd, sp];
-  if (S.types.length) {
-    if (d.w !== null && !d.t) {
-      parts.push(el("div", { class: "tt" }, "No spam-kind split for this day (not every block carried one)."));
-    } else if (d.t) {
-      const tl = el("ul", { class: "ty" });
-      S.types.forEach((g, gi) => {
-        tl.append(el("li", { class: g === "unknown" ? "unk" : "" }, ssTypeSwatch(S, g), el("b", null, ssP1(d.t[gi]) + "%"),
-          el("i", null, ssTypeLabel(g) + (S.newTypes.includes(g) ? " (new)" : "") + (d.tv && d.tv[gi] > 0 ? " · " + ssVb(d.tv[gi]) : ""))));
+  // node versions
+  if (strip) {
+    title(vy, "Node versions", "% of BLAKE2b nodes");
+    const sum = bars.map(() => 0);
+    S.groups.forEach((g, j) => {
+      const p = ["", ""], fill = ssGroupColour(S.groups, g);
+      bars.forEach((q, i) => {
+        if (!q.s) return;
+        const y0 = vy + vh * (1 - sum[i] / 100);
+        sum[i] = Math.min(100, sum[i] + q.s[j]);
+        const y1 = vy + vh * (1 - sum[i] / 100), x1 = Math.min(ml + pw, X(q.b + 1) + 0.4);
+        if (y0 > y1) p[q.small ? 1 : 0] += "M" + f(barX(q)) + " " + f(y0) + "H" + f(x1) + "V" + f(y1) + "H" + f(barX(q)) + "z";
       });
-      parts.push(el("div", { class: "tt" }, "Spam share by kind, percent of the day's block weight" +
-        (d.tv ? ", and block space used in virtual bytes (weight / 4)" : "")), tl,
-        el("div", { class: "tt" }, "Node versions"));
+      if (p[0]) add("path", { d: p[0], fill });
+      if (p[1]) add("path", { d: p[1], fill, opacity: 0.55 });
+    });
+    const empty = X(clamp(S.firstS, from, total)) - ml;
+    if (empty > ssTextWidth("no census yet") + 12) {
+      add("text", { x: ml + empty / 2, y: vy + vh / 2 + 4, "text-anchor": "middle" }, "no census yet");
     }
   }
-  parts.push(ul);
-  $("ssReadout").replaceChildren(...parts);
-}
-
-function ssEraTable(S) {
-  const tb = $("ssEraBody");
-  if (!tb) return;
-  const rows = S.eras.map(e => {
-    const nd = S.idx[e.end] - S.idx[e.start] + 1;
-    const c0 = el("td", null, e.name.startsWith("before ") ? "Before " + e.name.slice(7) + " first seen"
-      : e.name === "all days" ? "All days" : e.name + " era");
-    const sm = el("small", null, e.start + " to " + e.end + " (" + nd + " day" + (nd === 1 ? "" : "s") + ")");
-    c0.append(sm);
-    if (S.firstS > 0 && S.idx[e.start] < S.firstS) sm.append("; no version data before " + S.days[S.firstS].date);
-    if (nd < 7) c0.append(el("span", { class: "ss-flag" }, nd + " day" + (nd === 1 ? "" : "s") + ", too short to judge"));
-    const bar = (v, cls) => el("div", { class: "ss-bar" + cls }, el("div", { style: "width:" + clamp(v, 0, 100) + "%" }));
-    return el("tr", null, c0, el("td", { class: "n" }, ssP1(e.w)), el("td", { class: "n" }, ssP1(e.m)),
-      el("td", { class: "n" }, fmt(e.n)), el("td", { class: "ss-bars" }, bar(e.w, ""), bar(e.m, " m")));
-  });
-  tb.replaceChildren(...rows);
-  const sec = $("ssEras"); if (sec) sec.hidden = !rows.length;
-}
-
-// Headline. Numbers and text only as text nodes; the links are fixed cesspool URLs, the second
-// built from a number. The 24 h figure is "24 h before the newest cached block", so it is only
-// "last 24 h" while that block is recent: older than 6 h, say when the block data was last
-// updated instead; with no usable 24 h figure, say the block data is unavailable.
-function drawSpamHeadline(S) {
-  const pc1 = v => (Math.round(v * 1000) / 10) + "%";
-  const src = el("span", { class: "ss-src" }, "Block grades: ",
-    el("a", { href: "https://cesspool.lol/", rel: "noopener" }, "cesspool.lol"));
-  if (S.grader) src.append(" · grader " + S.grader);
-  if (S.height !== null) {
-    src.append(" · newest graded block ",
-      el("a", { href: "https://cesspool.lol/block/" + Number(S.height) + "/", rel: "noopener" }, "#" + fmt(S.height)));
-  }
-  const bt = S.btime;
-  let head;
-  if (S.last24 === null || bt === null) {
-    head = "Last 24 h: block data unavailable";
-  } else if (Date.now() / 1000 - bt > 6 * 3600) {
-    head = "Block data last updated " + new Date(bt * 1000).toISOString().slice(0, 16).replace("T", " ") +
-      " UTC (24 h to then: " + pc1(S.last24) + " of block weight graded spam)";
-  } else {
-    head = "Last 24 h: " + pc1(S.last24) + " of block weight graded spam";
-  }
-  const lastDay = S.haveChart ? [...S.days].reverse().find(x => x.w !== null) : null;
-  if (lastDay) head += " · whole day " + ssLabel(lastDay.date) + ": " + ssP1(lastDay.w) + "%";
-  const nodes = [head, src];
-  if (S.haveChart && S.types.length && S.last24t) {
-    const line = el("span", { class: "ss-src" }, "Last 24 h by kind: ");
-    S.types.forEach((g, gi) => {
-      if (gi) line.append(" · ");
-      const part = el("span", { class: g === "unknown" ? "ss-unk" : "" }, ssTypeLabel(g) + " " + ssP1(S.last24t[gi]) + "%" +
-        (S.last24tv && S.last24tv[gi] > 0 ? " (" + ssVb(S.last24tv[gi]) + ")" : ""));
-      line.append(part);
+  const lastV = days.slice(from).reverse().find(x => x.s);
+  $("ssVers").hidden = wide || !lastV;
+  if (lastV && wide) {
+    // names at the right edge, level with their band, pushed apart where bands are thin
+    let c = 0, prev = Infinity;
+    const at = S.groups.map((g, j) => {
+      const mid = vy + vh * (1 - (c + lastV.s[j] / 2) / 100) + 4;
+      c += lastV.s[j];
+      return (prev = Math.min(mid, prev - 14));
     });
-    nodes.push(line);
+    for (let j = at.length - 1, top = vy + 6; j >= 0; j--, top += 14) at[j] = Math.max(at[j], top);
+    S.groups.forEach((g, j) => {
+      add("rect", { x: ml + pw + 12, y: at[j] - 9, width: 9, height: 9, fill: ssGroupColour(S.groups, g) });
+      add("text", { x: ml + pw + 26, y: at[j] }, ssGroupName(g) + "  " + ssPc(lastV.s[j]));
+    });
+  } else if (lastV) {
+    $("ssVers").replaceChildren(...S.groups.map((g, j) => el("li", null, ssChip(ssGroupColour(S.groups, g)),
+      el("span", null, ssGroupName(g) + " ", el("small", null, ssPc(lastV.s[j]))))).reverse());
   }
-  $("ssNow").replaceChildren(...nodes);
+
+  // days along the bottom: the 1st and 15th, or every 7th day on a short range
+  let edge = -Infinity, year = new Date().getUTCFullYear();
+  for (let i = from; i < total; i++) {
+    const [y, mon, dom] = days[i].date.split("-").map(Number);
+    if (!(N <= 31 ? (i - from) % 7 === 0 : dom === 1 || (dom === 15 && N <= 200))) continue;
+    const label = dom + " " + MONTHS[mon - 1] + (y !== year ? " " + y : "");
+    const half = ssTextWidth(label) / 2, x = X(i) + st / 2;
+    if (x - half < edge + 14 || x - half < 0 || x + half > W) continue;
+    edge = x + half; year = y;
+    add("text", { x, y: H - 6, "text-anchor": "middle" }, label);
+  }
+
+  // releases: all lines first, then the names over them
+  for (const g of tags) {
+    // a line from the upper row does not run through a name on the lower one
+    const crosses = g.row === 1 && levels[0].some(([p, q]) => g.x > p - 2 && g.x < q + 2);
+    const top = g.row < 0 ? yAvg + 2 : yAvg - 11 - (crosses ? 0 : g.row * 15);
+    for (const [y1, y2] of strip && !wide ? [[top, T + ht], [vy, yb]] : [[top, yb]]) {
+      add("line", { x1: g.x, x2: g.x, y1, y2, stroke: "var(--text-2)", "stroke-dasharray": "3 3" });
+    }
+  }
+  for (const g of tags) {
+    if (g.row >= 0) add("text", { x: g.c, y: yAvg - 15 - g.row * 15, "text-anchor": "middle", class: "nm rel" }, g.v);
+  }
+  for (const e of mode === "share" ? S.eras : []) {
+    if (e.b < from) continue;
+    const x = X(Math.max(e.a, from)), room = X(e.b + 1) - x - 9;
+    const text = ["avg " + ssPc(e.w), ssPc(e.w)].find(t => ssTextWidth(t) <= room);
+    if (text) add("text", { x: x + 5, y: yAvg, class: "av" }, text);
+  }
+
+  const mark = add("rect", { x: 0, y: T, width: 0, height: yb - T, fill: "var(--text)", opacity: 0.13 });
+  box.replaceChildren(svg);
+  S.bars = bars;
+  S.geo = { W, H, T, ml, pw, mark, x0: barX, x1: q => X(q.b + 1), size };
+  ssHide();
+  ssLegend(S, mode);
+  $("ssNote").textContent = [
+    size === 1 ? "" : mode === "cum" ? "Each bar is one week." : "Each bar is the average of one week.",
+    tops.some((_, i) => over(i)) ? "▲ marks a bar that is cut off at the top. Pick it to see its size." : ""
+  ].filter(Boolean).join(" ");
+}
+
+function ssLegend(S, mode) {
+  const item = (colour, name, text, fresh) => el("li", null, ssChip(colour), el("span", null, name + " ",
+    el("small", { class: fresh ? "new" : "" }, text)));
+  const k = S.kinds.length;
+  const items = S.kinds.map((g, j) => item(S.colours.get(g), ssKindName(g),
+    mode === "cum" ? ssSize(S.last.cum[j]) : S.status[j].text, mode !== "cum" && S.status[j].fresh));
+  if (S.days.some(x => x.sh && x.sh[k] > 0)) {
+    items.push(item("var(--ss-nosplit)", k ? "Spam not split by kind" : "Spam", mode === "cum" ? ssSize(S.last.cum[k]) : ""));
+  }
+  if (mode === "vol") items.push(item("var(--ss-rest)", "Not spam", ""));
+  $("ssLegend").replaceChildren(...items);
+}
+
+// ---- one bar's details: the box, and the same text for screen readers ----
+// Lines are [value, text, colour]; null is a divider.
+function ssDetails(S, q) {
+  const perDay = q.b > q.a ? " a day" : "", lines = [], k = S.kinds.length;
+  const rels = S.markers.filter(m => m.i >= q.a && m.i <= q.b).map(m => m.v);
+  const head = (q.b > q.a ? ssDate(S.days[q.a].date) + " to " : "") + ssDate(S.days[q.b].date) +
+    (q.a === 0 && S.firstPartial ? " (partial day)" : "") + (rels.length ? " · " + ssAnd(rels) + " first seen" : "");
+  const ranked = a => a.map((v, j) => [v, j]).sort((x, y) => y[0] - x[0]);
+  if (!q.sh) lines.push(["", "no graded blocks"]);
+  else {
+    lines.push([ssPc(q.w), "spam" + (q.vb ? ", " + ssSize(ssSum(q.vb)) + perDay : "")]);
+    if (q.size !== null) lines.push([ssSize(q.size), "of blocks" + perDay]);
+  }
+  if (S.haveCum) lines.push([ssSize(ssSum(q.cum)), "spam so far"]);
+  if (q.sh) {
+    lines.push(null);
+    for (const [v, j] of ranked(q.sh)) {
+      if (v >= 0.05) lines.push(j === k ? [ssPc(v), "not split by kind", "var(--ss-nosplit)"]
+        : [ssPc(v), ssKindName(S.kinds[j]), S.colours.get(S.kinds[j])]);
+    }
+    if (lines[lines.length - 1]) lines.push(null);
+    lines.push(q.z === null ? [fmt(q.n), "blocks"] : [ssPc(100 * q.z / q.n), "of " + fmt(q.n) + " blocks spam-free"]);
+    if (q.size !== null) lines.push([ssPc(q.size * q.days / q.n / 1e4), "average block fullness"]);
+  }
+  if (q.s) {
+    lines.push(null);
+    for (const [v, j] of ranked(q.s).slice(0, 3)) {
+      const g = S.groups[j];
+      if (v > 0) lines.push([ssPc(v), (g === "other" ? "other" : g) + " nodes", ssGroupColour(S.groups, g)]);
+    }
+    if (q.small) lines.push(["", "small sample" + (q.c === null ? "" : ": " + fmt(q.c) + " nodes")]);
+  }
+  return { head, lines };
+}
+
+function ssShow(i) {
+  const S = SPAM_SERIES;
+  i = clamp(i, 0, S.bars.length - 1);
+  if (i === S.cursor) return;
+  S.cursor = i;
+  const q = S.bars[i], G = S.geo, tip = $("ssTip"), d = ssDetails(S, q), x0 = G.x0(q), x1 = G.x1(q);
+  G.mark.setAttribute("x", x0);
+  G.mark.setAttribute("width", x1 - x0);
+  $("ssLive").textContent = d.head + ": " + d.lines.filter(Boolean).map(l => (l[0] + " " + l[1]).trim()).join(", ") + ".";
+  tip.replaceChildren(el("div", { class: "h" }, d.head), ...d.lines.map(l => l === null ? el("hr")
+    : el("div", null, l[2] ? ssChip(l[2]) : null, l[0] ? el("b", null, l[0]) : null, el("span", null, l[1]))));
+  tip.hidden = false;
+  tip.classList.remove("flat");
+  tip.style.left = "0px";
+  tip.style.width = "";
+  // Beside the bar when either side has room. Otherwise as wide as the screen, above or below
+  // the chart, so it never covers the day it describes.
+  const r = $("ssChart").getBoundingClientRect(), w = tip.offsetWidth;
+  let left = x1 + 10 + w <= G.W ? x1 + 10 : x0 - 10 - w, top;
+  if (left >= 0) {
+    top = clamp(Math.max(G.T, 8 - r.top), 0, Math.max(0, G.H - tip.offsetHeight));
+  } else {
+    const view = document.documentElement, wide = Math.min(view.clientWidth - 12, 480);
+    left = clamp((x0 + x1 - wide) / 2, 6 - r.left, view.clientWidth - 6 - r.left - wide);
+    tip.classList.add("flat");
+    tip.style.width = wide + "px";
+    const h = tip.offsetHeight + 4, above = r.top, below = view.clientHeight - r.bottom;
+    // above: may slide down over the release names, but not over the bars, to stay on screen
+    top = below >= h || (above + G.T < h && below > above) ? G.H + 4 : Math.min(G.T - h, Math.max(-h, 2 - above));
+  }
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+function ssHide() {
+  const S = SPAM_SERIES;
+  $("ssTip").hidden = true;
+  $("ssLive").textContent = "";
+  if (!S || !S.geo) return;
+  S.cursor = -1;
+  S.geo.mark.setAttribute("width", 0);
+}
+
+function ssBind() {
+  const host = $("ssHost"), chart = $("ssChart");
+  if (host.dataset.ssBound) return;
+  host.dataset.ssBound = "1";
+  const ready = () => SPAM_SERIES && SPAM_SERIES.geo ? SPAM_SERIES : null;
+  const pick = ev => {
+    const S = ready();
+    if (!S) return;
+    const G = S.geo, x = ev.clientX - chart.getBoundingClientRect().left;
+    if (x < G.ml || x >= G.ml + G.pw) ssHide();
+    else ssShow(S.bars.findIndex(q => x < G.x1(q) || q === S.bars[S.bars.length - 1]));
+  };
+  chart.addEventListener("pointermove", pick);
+  chart.addEventListener("pointerdown", pick);
+  // a finger always "leaves" when it lifts; the box stays until the next tap elsewhere
+  chart.addEventListener("pointerleave", ev => { if (ev.pointerType !== "touch") ssHide(); });
+  document.addEventListener("pointerdown", ev => { if (!chart.contains(ev.target)) ssHide(); });
+  host.addEventListener("blur", ssHide);
+  host.addEventListener("keydown", ev => {
+    const S = ready();
+    if (!S || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.key === "Escape") { ssHide(); return; }
+    const end = S.bars.length - 1, at = S.cursor, page = S.geo.size > 1 ? 4 : 7;
+    const to = new Map([["ArrowLeft", at - 1], ["ArrowRight", at + 1], ["PageUp", at - page],
+      ["PageDown", at + page], ["Home", 0], ["End", end]]).get(ev.key);
+    if (to === undefined) return;
+    ev.preventDefault();
+    ssShow(at < 0 && ev.key !== "Home" ? end : to);
+  });
+  const onPick = (id, set) => $(id).addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (b) { set(b.dataset.v); drawSpamChart(); }
+  });
+  onPick("ssMode", v => { SS_VIEW.mode = v; });
+  onPick("ssRange", v => { SS_VIEW.range = +v; });
+  $("ssDaily").addEventListener("toggle", () => { if ($("ssDaily").open) ssDailyTable(); });
+}
+
+// ---- the folds ----
+// All spam comes from the published release averages; the kinds are worked out from the days,
+// which needs each day's block size.
+function ssEraTable(S) {
+  $("ssEras").hidden = !S.eras.length;
+  const one = v => v === null ? DASH : v.toFixed(1) + "%";
+  const head = e => {
+    const n = e.b - e.a + 1;
+    return el("th", { class: "n", scope: "col" }, e.name[0].toUpperCase() + e.name.slice(1),
+      el("small", null, ssDate(S.days[e.a].date) + " to " + ssDate(S.days[e.b].date)),
+      el("small", { class: n < 7 ? "ss-flag" : "" }, n + (n === 1 ? " day" : " days") + (n < 7 ? ", too short to judge" : "")));
+  };
+  const row = (name, f, cls) => el("tr", { class: cls || "" }, el("th", { scope: "row" }, name),
+    ...S.eras.map(e => el("td", { class: "n" }, f(e))));
+  $("ssEraTable").replaceChildren(
+    el("thead", null, el("tr", null, el("th", { scope: "col" }, "% of block weight"), ...S.eras.map(head))),
+    el("tbody", null, row("All spam", e => one(e.w), "all"),
+      ...(S.haveB ? S.kinds : []).map((g, j) => row(ssKindName(g),
+        e => one(ssAvg(S, ssGraded(S, e.a, e.b).filter(x => x.t), x => x.t[j])))),
+      row("All spam, every block counted equally", e => one(e.m)),
+      row("Blocks", e => fmt(e.n))));
+}
+
+function ssDailyTable() {
+  const S = SPAM_SERIES;
+  if (!S || !S.haveChart) return;
+  const one = v => v === null ? DASH : v.toFixed(1) + "%";
+  const cols = [["Spam", x => one(x.w)]];
+  if (S.haveCum) cols.push(["Spam size", x => x.vb ? ssSize(ssSum(x.vb)) : DASH], ["Spam so far", x => ssSize(ssSum(x.cum))]);
+  if (S.haveB) cols.push(["Block size", x => x.b === null ? DASH : ssSize(x.b)], ["Block fullness", x => one(x.b && x.b / x.n / 1e4)]);
+  cols.push(["Blocks", x => fmt(x.n)]);
+  if (S.last.z !== null) cols.push(["Spam-free blocks", x => one(x.z === null ? null : 100 * x.z / x.n)]);
+  S.kinds.forEach((g, j) => cols.push([ssKindName(g), x => one(x.t && x.t[j])]));
+  if (S.groups.length) cols.push(["Nodes", x => x.c === null ? DASH : fmt(x.c)]);
+  S.groups.forEach((g, j) => cols.push([ssGroupName(g) + " nodes", x => one(x.s && x.s[j])]));
+  $("ssDayTable").replaceChildren(
+    el("thead", null, el("tr", null, el("th", { scope: "col" }, "Day (UTC)"),
+      ...cols.map(c => el("th", { class: "n", scope: "col" }, c[0])))),
+    el("tbody", null, ...[...S.days].reverse().map(x => el("tr", null, el("th", { scope: "row" }, x.date),
+      ...cols.map(c => el("td", { class: "n" }, c[1](x)))))));
+}
+
+function ssHowTo(S) {
+  const full = x => dayLabelFull(new Date(x.date + "T00:00:00Z"));
+  $("ssHowSize").textContent = "Sizes are block weight divided by 4. The real size on disk is at least " +
+    "this, and up to 4 times as much for witness data." + (S.haveCum ? " The running total starts on " +
+    full(S.first) + ", the first graded day" + (S.firstPartial ? " (part of a day)" : "") +
+    ", not at the start of the chain. It is what a full archival node has to store: pruned nodes delete old blocks." : "");
+  $("ssHowNodes").textContent = !S.groups.length ? "" : (S.switchIdx > 0
+    ? "From " + full(S.days[S.switchIdx]) + " the node versions count every BLAKE2b node answering, pruned " +
+      "nodes included. Before that they count only the nodes the seeder rated good. A small step on that " +
+      "day is the change of measurement, not nodes upgrading."
+    : S.recent ? "The node versions count every BLAKE2b node answering, pruned nodes included."
+    : "The node versions count the nodes the seeder rates good, which leaves out pruned nodes.") +
+    (S.days.some(x => x.small) ? " The fainter days at the start are a small sample of nodes." : "");
+}
+
+// The 24 h figure is "24 h to the newest graded block", so it comes with that block's time, and
+// a newest block older than 6 h is said first.
+function ssSource(S) {
+  const link = (href, text) => el("a", { href, rel: "noopener noreferrer" }, text);
+  const p = $("ssSource"), at = S.btime === null ? null : utcLabel(S.btime);
+  p.replaceChildren();
+  if (at && Date.now() / 1000 - S.btime > 6 * 3600) p.append(el("strong", null, "Block data last updated " + at + ". "));
+  p.append("Spam grades: ", link("https://cesspool.lol/", "cesspool.lol"));
+  if (S.grader) p.append(", grader " + S.grader);
+  if (S.height !== null) {
+    const h = Math.floor(S.height);
+    p.append(", newest graded block ", link("https://cesspool.lol/block/" + h + "/", "#" + fmt(h)), at ? " (" + at + ")" : "");
+  }
+  p.append(". " + (S.last24 === null || at === null ? "No block data for the last 24 hours."
+    : "In the 24 hours to that block, " + ssPc(100 * S.last24) + " of block weight was spam.") +
+    " Node versions: this census.");
 }
 
 // ---- history.json: nodes over time, network mix over time, archival vs pruned ----

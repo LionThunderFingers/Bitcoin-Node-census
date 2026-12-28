@@ -20,8 +20,9 @@
   --vp-rc:#1baf7a; --vp-plumb:#404B49; --vp-older:#B4C0BD; --vp-other:#6E817D;
   --ss-v1:#cfe0f5; --ss-v2:#9dbfe9; --ss-v3:#6a9dd9; --ss-v4:#3f78bf; --ss-v5:#1f4f8c;
   --ss-plumb:#6250d6; --ss-other:#7d8f8b;
-  --ss-unknown:#D81B4A; --ss-tother:#B4C0BD;
-  --ss-t1:#2F6D68; --ss-t2:#5E8C3A; --ss-t3:#8C6D4F; --ss-t4:#A0A04A; --ss-t5:#5F6F7E; --ss-t6:#C2A878; --ss-t7:#9A5B8F; --ss-t8:#B5788A;
+  --ss-unknown:#C8103F; --ss-tother:#98a0a8; --ss-nosplit:#4a525c; --ss-rest:#d3dbd9;
+  --ss-m1:#6f4200; --ss-m2:#c06606; --ss-m3:#f0b030; --ss-m4:#dd8a72; --ss-sm:#a34aa0; --ss-ru:#129a72;
+  --ss-k1:#1f7ae0; --ss-k2:#4a24c8; --ss-k3:#18c4e8; --ss-k4:#1c3468; --ss-k5:#5f6b00;
   --sans:"Helvetica Neue",Helvetica,Arial,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --cond:"Helvetica Neue",Helvetica,Arial,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
 }
@@ -37,8 +38,9 @@
     --vp-rc:#199e70; --vp-plumb:#B9C6C3; --vp-older:#44524F; --vp-other:#7E918C;
     --ss-v1:#1d3d66; --ss-v2:#245891; --ss-v3:#3174c4; --ss-v4:#5b9be6; --ss-v5:#a6c9f4;
     --ss-plumb:#9d93ee; --ss-other:#8da09c;
-    --ss-unknown:#FF5C7A; --ss-tother:#44524F;
-    --ss-t1:#57A9A2; --ss-t2:#8CBF63; --ss-t3:#BFA07F; --ss-t4:#CFCF7A; --ss-t5:#9BAEBF; --ss-t6:#D9C49B; --ss-t7:#C98BBF; --ss-t8:#D9A3B3;
+    --ss-unknown:#ff6f8f; --ss-tother:#566874; --ss-nosplit:#b9c4cf; --ss-rest:#26363b;
+    --ss-m1:#a84a0c; --ss-m2:#d98a1e; --ss-m3:#f8d27c; --ss-m4:#ffb08f; --ss-sm:#c452bd; --ss-ru:#17a06e;
+    --ss-k1:#3aa0f5; --ss-k2:#7f5cf5; --ss-k3:#52e0e6; --ss-k4:#3550b8; --ss-k5:#7f8f2a;
   }
 }
 :root[data-theme="dark"]{
@@ -52,8 +54,9 @@
   --vp-rc:#199e70; --vp-plumb:#B9C6C3; --vp-older:#44524F; --vp-other:#7E918C;
   --ss-v1:#1d3d66; --ss-v2:#245891; --ss-v3:#3174c4; --ss-v4:#5b9be6; --ss-v5:#a6c9f4;
   --ss-plumb:#9d93ee; --ss-other:#8da09c;
-  --ss-unknown:#FF5C7A; --ss-tother:#44524F;
-  --ss-t1:#57A9A2; --ss-t2:#8CBF63; --ss-t3:#BFA07F; --ss-t4:#CFCF7A; --ss-t5:#9BAEBF; --ss-t6:#D9C49B; --ss-t7:#C98BBF; --ss-t8:#D9A3B3;
+  --ss-unknown:#ff6f8f; --ss-tother:#566874; --ss-nosplit:#b9c4cf; --ss-rest:#26363b;
+  --ss-m1:#a84a0c; --ss-m2:#d98a1e; --ss-m3:#f8d27c; --ss-m4:#ffb08f; --ss-sm:#c452bd; --ss-ru:#17a06e;
+  --ss-k1:#3aa0f5; --ss-k2:#7f5cf5; --ss-k3:#52e0e6; --ss-k4:#3550b8; --ss-k5:#7f8f2a;
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);
@@ -153,47 +156,60 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line-soft);
 .pc-leg .pv{font-family:var(--sans);font-variant-numeric:tabular-nums;color:var(--text);font-weight:600}
 .pc-line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .pc-dot{stroke:var(--surface);stroke-width:2}
-.ss-now{margin:6px 0 4px;font-size:15px;color:var(--text)}
-.ss-now .ss-src{display:block;margin-top:3px;font-size:12.5px;color:var(--text-3)}
-.ss-now a{color:var(--signal)}
 .pc-line.thin{stroke-width:1.25}
-.ss-legend[hidden],.ss-readout[hidden],.ss-hint[hidden],.ss-eras[hidden],.ss-box[hidden]{display:none}
-.ss-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:4px 0 10px;padding:0;list-style:none;font-size:12.5px;color:var(--text-2)}
-.ss-legend li{display:flex;align-items:center;gap:6px}
-.ss-legend li.brk{flex-basis:100%;height:0;margin:-6px 0 0}
-.ss-legend li.lbl{color:var(--text-3)}
-.ss-legend svg,.ss-readout svg{flex:none}
-.ss-box{position:relative;outline:none;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#spamShareSection [hidden]{display:none}
+.ss-figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 20px;margin:4px 0 16px}
+.ss-figs b{display:block;font-size:26px;font-weight:600;line-height:1.2;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.ss-figs span,.ss-figs small{display:block;font-size:12.5px;line-height:1.45;color:var(--text)}
+.ss-figs small{color:var(--text-2)}
+.ss-alert{margin:0 0 14px;padding:9px 13px;font-size:14px;background:var(--surface-2);border-left:3px solid var(--ok)}
+.ss-alert.new{border-left-color:var(--ss-unknown)}
+.ss-alert.new strong,.ss-legend small.new{color:var(--ss-unknown);font-weight:700}
+.ss-ctl{display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:12px}
+.ss-seg{display:inline-flex;border:1px solid var(--line-soft)}
+.ss-seg button{font:inherit;font-size:13px;line-height:1.3;color:var(--text-2);background:none;border:0;padding:7px 13px;cursor:pointer}
+.ss-seg button:hover{color:var(--text)}
+.ss-seg button[aria-pressed="true"]{background:var(--surface-2);color:var(--text);font-weight:600}
+.ss-seg button:focus-visible{outline:2px solid var(--signal);outline-offset:1px}
+.ss-legend{display:flex;flex-wrap:wrap;gap:5px 20px;margin:0 0 12px;padding:0;list-style:none;font-size:13px;line-height:1.4}
+.ss-legend li{display:flex;gap:7px}
+.ss-legend small{display:inline-block;font-size:12px;color:var(--text-2)}
+.ss-chip{width:10px;height:10px;flex:none;margin-top:4px}
+.ss-legend.ss-vers{margin:8px 0 0}
+.ss-box{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .ss-box:focus-visible{outline:2px solid var(--text);outline-offset:3px}
 .ss-box svg{display:block;max-width:100%}
-.ss-readout{margin-top:12px;border:1px solid var(--line-soft);background:var(--surface-2);padding:11px 13px;font-size:13px}
-.ss-readout .hd{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline}
-.ss-readout .date{font-weight:600;font-size:14px}
-.ss-readout .note{color:var(--text-3);font-size:12px}
-.ss-readout .spam{display:flex;flex-wrap:wrap;gap:2px 18px;margin:6px 0 8px}
-.ss-readout .spam b{font-size:20px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-.ss-readout .spam span{color:var(--text-2)}
-.ss-readout ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:3px 14px}
-.ss-readout li{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
-.ss-readout ul.ty li i{white-space:nowrap}
-.ss-readout ul.ty{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
-.ss-readout li b{font-weight:600}
-.ss-readout li i{font-style:normal;color:var(--text-2)}
-.ss-readout .tt{margin:8px 0 4px;color:var(--text-3);font-size:12px}
-.ss-readout .unk b,.ss-unk{color:var(--ss-unknown)}
-.ss-readout .unk b{font-weight:700}
-.ss-hint{margin:8px 0 0;color:var(--text-3);font-size:12px}
-.ss-eras h3{font-family:var(--cond);font-size:15px;margin:22px 0 8px}
-.ss-eras .scroll table{min-width:520px;font-size:13.5px}
-.ss-eras td:first-child{min-width:190px}
-.ss-eras td small{display:block;color:var(--text-3);font-size:11.5px}
-.ss-flag{display:block;color:var(--warn);font-size:11.5px}
-.ss-bars{min-width:120px}
-.ss-bar{height:6px;background:var(--surface-2);margin:2px 0}
-.ss-bar>div{height:100%;background:var(--beacon)}
-.ss-bar.m>div{opacity:.5}
-.ss-credit{margin:10px 0 0;font-size:13px;color:var(--text-2)}
+.ss-box svg text{fill:var(--text-2);font-family:var(--sans);font-size:12px;white-space:pre}
+.ss-box svg .nm{fill:var(--text);font-weight:600}
+.ss-box svg .av{fill:var(--text)}
+.ss-box svg .rel{paint-order:stroke;stroke:var(--surface);stroke-width:3px}
+.ss-tip{position:absolute;z-index:2;width:max-content;max-width:240px;pointer-events:none;padding:8px 11px;background:var(--surface);border:1px solid var(--text-3);box-shadow:0 4px 16px rgba(0,0,0,.25);font-size:12.5px;line-height:1.45}
+.ss-tip div{display:flex;gap:6px}
+.ss-tip .h,.ss-tip b{font-weight:600}
+.ss-tip b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.ss-tip hr{width:100%;margin:5px 0;border:0;border-top:1px solid var(--line-soft)}
+.ss-tip.flat{display:flex;flex-wrap:wrap;gap:0 12px;max-width:none;padding:5px 9px;font-size:12px;line-height:1.35}
+.ss-tip.flat .h{flex-basis:100%}
+.ss-tip.flat hr{display:none}
+.ss-tip.flat .ss-chip{margin-top:3px}
+.ss-note{margin:8px 0 0;font-size:12px;color:var(--text-2)}
+.ss-note:empty{display:none}
+#spamShareSection .scroll{margin-top:10px}
+.ss-days{max-height:420px;overflow:auto}
+.ss-table{width:auto;min-width:100%;font-size:13px}
+.ss-table th,.ss-table td{padding:6px 12px;white-space:nowrap}
+.ss-table .n{text-align:right}
+.ss-table thead th{vertical-align:top;letter-spacing:0;text-transform:none;font-size:12px;color:var(--text)}
+.ss-table thead small{display:block;font-size:11.5px;color:var(--text-2)}
+.ss-table thead .ss-flag{color:var(--warn)}
+.ss-table tbody th{font-weight:400}
+.ss-table .all>*{font-weight:600}
+.ss-days thead th{position:sticky;top:0;z-index:1}
+.ss-days tbody th{position:sticky;left:0;background:var(--surface)}
+.ss-credit{margin:12px 0 0;font-size:13px;color:var(--text-2);overflow-wrap:anywhere}
 .ss-credit a{color:var(--signal)}
+@media (max-width:720px){ .ss-figs{grid-template-columns:repeat(2,minmax(0,1fr))} .ss-figs b{font-size:22px} }
+@media (max-width:520px){ .ss-legend:not(.ss-vers) li{flex-basis:100%} .ss-seg{display:flex} .ss-seg button{flex:1 1 auto;padding:7px 8px} }
 details.dt{margin-top:12px}
 details.dt>summary{cursor:pointer;font-family:var(--sans);font-size:12px;color:var(--signal)}
 details.dt p{margin:10px 0 0;color:var(--text-2);font-size:14px;max-width:70ch}
@@ -472,35 +488,59 @@ td.pace{font-size:12.5px;color:var(--text-2)}
 
     <section id="spamShareSection" class="span2" hidden>
       <div class="sec-head">
-        <h2>Spam share and node versions</h2>
-        <details class="dt"><summary>what is this?</summary>
-          <p>Two separate measurements on one time axis, whole UTC days. Top: the share of each
-             day&rsquo;s block weight that cesspool.lol grades as spam (its &ldquo;sewage
-             share&rdquo;), weighted by block weight, with each era&rsquo;s average as a
-             horizontal line. Bottom: the software versions of this census&rsquo;s nodes.
-             Dashed lines mark the day a final Knots release was first seen by the
-             census. Eras start on those days. The two are not linked by this page.</p>
+        <h2>Spam by kind, release by release</h2>
+        <p>Which spam fades after a Knots release, and what turns up next.</p>
+      </div>
+      <div id="ssBody">
+        <div class="ss-figs" id="ssFigs"></div>
+        <p class="ss-alert" id="ssAlert"></p>
+        <div class="ss-ctl">
+          <div class="ss-seg" id="ssMode" role="group" aria-label="What to show">
+            <button type="button" data-v="share" aria-pressed="true">Share of block space</button>
+            <button type="button" data-v="vol" aria-pressed="false">Volume per day</button>
+            <button type="button" data-v="cum" aria-pressed="false">Running total</button>
+          </div>
+          <div class="ss-seg" id="ssRange" role="group" aria-label="How far back">
+            <button type="button" data-v="30" aria-pressed="false">30 days</button>
+            <button type="button" data-v="90" aria-pressed="false">90 days</button>
+            <button type="button" data-v="0" aria-pressed="true">All</button>
+          </div>
+        </div>
+        <ul class="ss-legend" id="ssLegend" aria-label="Spam kinds"></ul>
+        <div class="ss-box" id="ssHost" tabindex="0" role="group"
+             aria-label="Chart of daily spam by kind, with node versions below it. The left and right arrow keys move between days, Page Up and Page Down jump, Home and End go to the first and last day, Escape closes the details.">
+          <div id="ssChart"></div>
+          <div class="ss-tip" id="ssTip" aria-hidden="true" hidden></div>
+        </div>
+        <p class="vh" id="ssLive" aria-live="polite"></p>
+        <ul class="ss-legend ss-vers" id="ssVers" aria-label="Node versions on the last day shown" hidden></ul>
+        <p class="ss-note" id="ssNote"></p>
+        <details class="dt" id="ssEras"><summary>Averages per release, as a table</summary>
+          <div class="scroll" tabindex="0" role="region" aria-label="Averages per release"><table class="ss-table" id="ssEraTable"></table></div>
+        </details>
+        <details class="dt" id="ssDaily"><summary>Every day, as a table</summary>
+          <div class="scroll ss-days" tabindex="0" role="region" aria-label="Every day"><table class="ss-table" id="ssDayTable"></table></div>
+        </details>
+        <details class="dt"><summary>How to read this</summary>
+          <p>Each bar is one UTC day. Its height is the share of that day&rsquo;s block weight that
+             cesspool.lol grades as spam, with the whole history graded by one ruleset. Dashed lines
+             are the day this census first saw a final Knots release, and &ldquo;avg&rdquo; is the
+             average over the whole time until the next one.</p>
+          <p>This shows what happened after each release, not why. Spammers also stop and start on
+             their own. Miners on this chain build blocks with DATUM, so their own nodes choose the
+             transactions, but the versions here are those of all reachable nodes, not just the
+             miners&rsquo;.</p>
+          <p>&ldquo;Quiet&rdquo; means under 1% of block weight on average over the last 7 days, and
+             the date is the last day it reached 1%. &ldquo;Now&rdquo; is the average of those 7
+             days. Peaks are over all days. &ldquo;New&rdquo; means a kind that was never above 0.05%
+             of a day&rsquo;s block weight, then reached 0.5%. &ldquo;Unknown kind&rdquo; is spam
+             cesspool.lol has no name for, so a jump there can be the first sign of a new
+             method.</p>
+          <p id="ssHowSize"></p>
+          <p id="ssHowNodes"></p>
         </details>
       </div>
-      <p class="ss-now" id="ssNow"></p>
-      <ul class="ss-legend" id="ssLegend" aria-label="Legend"></ul>
-      <div class="ss-box" id="ssHost" tabindex="0" role="group"
-           aria-label="Spam share and node versions chart. Use the left and right arrow keys to move between days."></div>
-      <div class="ss-readout" id="ssReadout" aria-live="polite"></div>
-      <p class="ss-hint" id="ssHint"></p>
-      <div class="ss-eras" id="ssEras">
-        <h3>Era averages</h3>
-        <div class="scroll"><table>
-          <thead><tr><th>Era</th><th class="n">Weighted %</th><th class="n">Per-block mean %</th><th class="n">Blocks</th><th>Bars</th></tr></thead>
-          <tbody id="ssEraBody"></tbody>
-        </table></div>
-        <p class="cap">Eras start on the whole UTC day a final version was first seen by the census.
-           Weighted = sum(sewage share x block weight) / sum(block weight). Per-block mean = plain
-           average of each block&rsquo;s share. Bars: dark = weighted, light = per-block mean,
-           scale 0 to 100%.</p>
-      </div>
-      <p class="notes">Spam is cesspool.lol's sewage share of block weight, with the whole history graded by one ruleset (the grader version shown above). Versions are what nodes reported to this census. Miners on this chain build blocks with DATUM, so their own nodes choose the transactions. The drops line up with new releases spreading, but these versions are all reachable nodes, not just miners' nodes, so this is evidence, not proof.</p>
-      <p class="ss-credit">Block grading data: <a href="https://cesspool.lol/" rel="noopener noreferrer">cesspool.lol</a>. Node versions: this census.</p>
+      <p class="ss-credit" id="ssSource"></p>
     </section>
 
     <!-- Software share and "Software in use" were two sections saying the same thing in two
