@@ -2506,6 +2506,9 @@ function drawHistoryCharts() {
         "the " + fmt(n.tor + n.i2p + n.ipv4 + n.ipv6) + " " +
         (ch.useNew ? "nodes answering" : "nodes the seeder rated good") +
         " at the latest sample. The four shares sum to 100%." +
+        // only while those days are still on the chart
+        (mixPts[0].ts < Date.UTC(2026, 10, 16) / 1000 ? " The dips on 13 to 15 Nov are the seeder " +
+          "struggling to reach Tor nodes, not nodes leaving." : "") +
         basisNote(ch, "the seeder's rated-good set",
                   "every node answering");
     }
