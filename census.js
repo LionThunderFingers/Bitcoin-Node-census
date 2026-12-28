@@ -1752,6 +1752,8 @@ function ssAlert(S, newKinds) {
     if (isNew.has(g)) return { text: "new since " + ssDate(isNew.get(g)), fresh: true };
     if (!split.length) return { text: "" };
     const peak = Math.max(...split.map(i => days[i].t[j]));
+    // A trace of unnamed spam is not worth an alarm colour in the legend.
+    if (g === "unknown" && peak < 0.05) return { text: "under 0.1%", trace: true };
     if (peak < 1) return { text: peak >= 0.05 ? "never above " + ssPc(peak) : "under 0.1%" };
     const now = ssAvg(S, ssGraded(S, days.length - 7, days.length - 1).filter(x => x.t), x => x.t[j]);
     const state = now === null ? "" : now >= 1 ? "now " + ssPc(now)
@@ -2016,8 +2018,9 @@ function ssLegend(S, mode) {
   const item = (colour, name, text, fresh) => el("li", null, ssChip(colour), el("span", null, name + " ",
     el("small", { class: fresh ? "new" : "" }, text)));
   const k = S.kinds.length;
-  const items = S.kinds.map((g, j) => item(S.colours.get(g), ssKindName(g),
-    mode === "cum" ? ssSize(S.last.cum[j]) : S.status[j].text, mode !== "cum" && S.status[j].fresh));
+  const items = S.kinds.map((g, j) => S.status[j].trace ? null : item(S.colours.get(g), ssKindName(g),
+    mode === "cum" ? ssSize(S.last.cum[j]) : S.status[j].text, mode !== "cum" && S.status[j].fresh))
+    .filter(Boolean);
   if (S.days.some(x => x.sh && x.sh[k] > 0)) {
     items.push(item("var(--ss-nosplit)", k ? "Spam not split by kind" : "Spam", mode === "cum" ? ssSize(S.last.cum[k]) : ""));
   }
