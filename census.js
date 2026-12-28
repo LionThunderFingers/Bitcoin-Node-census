@@ -2509,6 +2509,9 @@ function drawHistoryCharts() {
         // only while those days are still on the chart
         (mixPts[0].ts < Date.UTC(2026, 10, 16) / 1000 ? " The dips on 13 to 15 Nov are the seeder " +
           "struggling to reach Tor nodes, not nodes leaving." : "") +
+        (mixPts[0].ts < Date.UTC(2026, 10, 28) / 1000 ? " The I2P fall from 17 Nov follows a " +
+          "StartOS Knots update that stopped giving nodes an I2P address by default. Most of " +
+          "those nodes have probably not left." : "") +
         basisNote(ch, "the seeder's rated-good set",
                   "every node answering");
     }
