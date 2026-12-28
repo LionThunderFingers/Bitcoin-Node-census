@@ -37,8 +37,14 @@ the same coverage rule and in the same order: each band's summed sewage weight /
 block space it used in virtual bytes, an integer rounded half up ("other" again takes every
 kind not named in `types`).
 
+Also additive: `b`, a day's whole block size in virtual bytes (summed block weight / 4, rounded
+half up), and `z`, how many of its blocks have a sewage share of exactly 0, both only when the
+day has blocks. Top level, `new_kinds`: [{kind, first, share}], the kinds that turned up in the
+last NEW_KIND_DAYS complete days (see new_kinds()). It looks at every kind, because a small new
+one is folded into "other" and would be invisible in `t`. Absent without any kind data.
+
 Output (stdout): {source, grader_version, latest_block, last24h, first_partial, small_below,
-groups, types, days, releases, eras}. A missing or empty cache is not an error (days: []); an
+groups, types, new_kinds, days, releases, eras}. A missing or empty cache is not an error (days: []); an
 unreadable census.jsonl exits non-zero; a missing or unreadable releases.json just means no
 release markers.
 
@@ -71,6 +77,8 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
 _KIND_ID = re.compile(r"[a-z0-9_-]{1,40}")
 MAX_KIND_BANDS = 6        # spam kinds drawn as their own band; the rest fold into "other"
+NEW_KIND_DAYS = 14        # a new kind must have turned up within this many complete days
+NEW_KIND_MIN_HISTORY = 8  # days with a kind split needed before that day, or nothing is "new"
 _BATCH_NAME = re.compile(r"([0-9]{1,7})\.json")
 _PLUMB = re.compile(r"plumb", re.I)
 # first version-looking token (two-digit major, so dates like 11.16.2026 never match)
@@ -297,6 +305,31 @@ def kind_shares(tw, total_weight, types):
 def kind_vbytes(tw, types):
     """Each band's virtual bytes (weight / 4, rounded half up to an integer), in `types` order."""
     return [(v + 2) // 4 for v in kind_band_weights(tw, types)]
+
+
+def new_kinds(day_kinds, last):
+    """Spam kinds that are new, as [{"kind", "first", "share"}] sorted by first day, then kind.
+
+    `day_kinds` is {day number: (kind weights, day block weight)} for the days with a kind
+    split; `last` is the last complete day. A kind is new when a day within the last
+    NEW_KIND_DAYS complete days has it at 0.5% of the day's block weight or more, and no day
+    before the first such day has it above 0.05%. `share` is its highest daily percent since.
+    Compared in whole weight units, so no rounding decides."""
+    order = sorted(day_kinds)
+    out = []
+    for kind in sorted({k for tw, _ in day_kinds.values() for k in tw}):
+        first = next((d for d in order if d > last - NEW_KIND_DAYS
+                      and day_kinds[d][0].get(kind, 0) * 200 >= day_kinds[d][1]), None)
+        if first is None:
+            continue
+        before = [day_kinds[d] for d in order if d < first]
+        if len(before) < NEW_KIND_MIN_HISTORY:
+            continue
+        if any(tw.get(kind, 0) * 2000 > w for tw, w in before):
+            continue
+        share = max(tw.get(kind, 0) / w for d, (tw, w) in day_kinds.items() if d >= first)
+        out.append({"kind": kind, "first": _iso(first), "share": _pct(share)})
+    return sorted(out, key=lambda r: (r["first"], r["kind"]))
 
 
 def _as_int(v):
@@ -580,7 +613,11 @@ def build(cache_dir, census_lines, releases=None, tags=None):
 
     # spam by kind: only days where every block carries sewage_by_kind
     dtw = {d: kind_weights(bs) for d, bs in byday.items()}
-    types = kind_bands([(tw, sum(b["weight"] for b in byday[d])) for d, tw in dtw.items() if tw is not None])
+    day_kinds = {d: (tw, sum(b["weight"] for b in byday[d]))
+                 for d, tw in dtw.items() if tw is not None}
+    types = kind_bands(list(day_kinds.values()))
+    if day_kinds:
+        out["new_kinds"] = new_kinds(day_kinds, last)
     if types and out["last24h"] is not None:
         win = _last_24h_blocks(blocks)
         tw = kind_weights(win)
@@ -593,7 +630,9 @@ def build(cache_dir, census_lines, releases=None, tags=None):
         row = {"d": _iso(d)}
         bs = byday.get(d)
         if bs:
-            row.update(w=_pct(_weighted(bs)), m=_pct(_mean(bs)), n=len(bs))
+            row.update(w=_pct(_weighted(bs)), m=_pct(_mean(bs)), n=len(bs),
+                       b=(sum(b["weight"] for b in bs) + 2) // 4,
+                       z=sum(b["sewage_share"] == 0 for b in bs))
             if types and dtw[d] is not None:
                 row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
                 row["tv"] = kind_vbytes(dtw[d], types)
@@ -1209,7 +1248,75 @@ def _run_self_test():
         finally:
             shutil.rmtree(d)
 
-    for t in (test_types, test_unsafe_files_skipped,test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
+    def test_size_and_clean_blocks():
+        d = tempfile.mkdtemp()
+        try:
+            write_batch(d, 0, [
+                blk(1, D0 + 10, 0.0, 1001), blk(2, D0 + 20, 0.0, 1001), blk(3, D0 + 30, 0.0001, 1000),
+                blk(4, D0 + 2 * _DAY + 10, 0.5, 5), blk(5, D0 + 3 * _DAY, 0.0, 999)], lo=0, hi=999)
+            rows = build(d, [], None, TAGS)["days"]
+            check("b: summed first, then / 4, half up", [r.get("b") for r in rows], [751, None, 1])
+            check("z: only blocks at exactly 0", [r.get("z") for r in rows], [2, None, 0])
+            check("no blocks -> no b or z", rows[1], {"d": _iso(20001), "n": 0})
+        finally:
+            shutil.rmtree(d)
+
+    def test_new_kinds():
+        # 30 complete days of one block of weight 100000 each, so 0.5% is 500 and 0.05% is 50.
+        # The last complete day is 20029: "the last 14" are 20016..20029.
+        W, N = 100000, 30
+
+        def run(kinds, n=N, unmapped=()):
+            """`kinds` is {kind: {day index: weight}}; returns the whole output."""
+            d = tempfile.mkdtemp()
+            try:
+                bl = []
+                for i in range(n):
+                    b = blk(100 + i, D0 + i * _DAY + 5, 0.5, W)
+                    if i not in unmapped:
+                        b["sewage_by_kind"] = {k: v[i] for k, v in kinds.items() if i in v}
+                    bl.append(b)
+                newest = blk(100 + n, D0 + n * _DAY + 5, 0.5, W)
+                newest["sewage_by_kind"] = {"partial-day-kind": 40000}
+                write_batch(d, 0, bl + [newest], lo=0, hi=999)
+                return build(d, [], None, TAGS)
+            finally:
+                shutil.rmtree(d)
+
+        def got(kinds, **kw):
+            return [(r["kind"], r["first"], r["share"]) for r in run(kinds, **kw)["new_kinds"]]
+
+        big = {"big-%d" % j: {i: 2000 + j for i in range(N)} for j in range(7)}
+        o = run(dict(big, tiny={27: 500, 28: 700, 29: 600}))
+        check("new kind: folded into other", ("tiny" in o["types"], o["types"][-1]), (False, "other"))
+        check("new kind: still reported", o["new_kinds"],
+              [{"kind": "tiny", "first": _iso(20027), "share": 0.7}])
+        check("new kind: the partial day does not count", got(big), [])
+        check("new kind: just under 0.5% is not enough", got({"k": {29: 499}}), [])
+        check("new kind: an earlier 0.06% day rules it out", got({"k": {3: 60, 28: 900}}), [])
+        check("new kind: an earlier 0.05% day does not", got({"k": {3: 50, 28: 900}}),
+              [("k", _iso(20028), 0.9)])
+        check("new kind: a slow start inside the window rules it out",
+              got({"k": {20: 60, 28: 900}}), [])
+        check("new kind: 14th day back is in", got({"k": {16: 900}}), [("k", _iso(20016), 0.9)])
+        check("new kind: 15th day back is out", got({"k": {15: 900}}), [])
+        check("new kind: 15th and 14th day back is out", got({"k": {15: 900, 16: 900}}), [])
+        check("new kind: unknown counts too", got({"unknown": {28: 3000}}),
+              [("unknown", _iso(20028), 3.0)])
+        check("new kind: sorted by first day, then kind",
+              [r[0] for r in got({"c": {25: 900}, "b": {26: 900}, "a": {26: 900}})], ["c", "a", "b"])
+        check("new kind: 8 days before it is enough", got({"k": {8: 900}}, n=10),
+              [("k", _iso(20008), 0.9)])
+        check("new kind: 7 days before it is not", got({"k": {7: 900}}, n=10), [])
+        check("new kind: a day with no kind map is skipped",
+              got({"k": {27: 900, 28: 800}}, unmapped=(5, 27)), [("k", _iso(20028), 0.8)])
+        check("new kind: days with no map are not history",
+              got({"k": {8: 900}}, n=10, unmapped=(2,)), [])
+        o = run({}, unmapped=range(N))
+        check("no kind data -> no new_kinds", ("new_kinds" in o, o["types"]), (False, []))
+        check("kind data, nothing new -> []", run({})["new_kinds"], [])
+
+    for t in (test_size_and_clean_blocks, test_new_kinds, test_types, test_unsafe_files_skipped, test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
               test_grouping_and_rounding, test_release_markers, test_full_build,
               test_storage_basis, test_no_cache, test_grader_version_rejected, test_cache_dedupe_and_junk):
         t()

@@ -310,6 +310,13 @@ changed a published field's meaning, which the downstream contract forbids.
 | --- | --- |
 | `s2` | the version-band shares for that day over the polled set, same band order as `s`; omitted when the day has no `versions_storage`. |
 | `c2` | the node count `s2` was measured over. |
+| `b` | total size of the day's blocks in virtual bytes (summed weight / 4, rounded half up); omitted when the day has no blocks. |
+| `z` | how many of the day's blocks have a sewage share of exactly 0; omitted when the day has no blocks. |
+
+and at the top level `new_kinds`, `[{kind, first, share}]`: spam kinds at 0.5% of a day's block weight
+or more within the last 14 complete days (`NEW_KIND_DAYS`) and never above 0.05% before that. It is
+worked out from every kind, because `types` folds the small ones into `other`. Omitted when there is
+no kind data; `census.js` then falls back to its own 7-day check over `types`.
 
 `s` and `c` are unchanged and still over the rated-good set.
 
