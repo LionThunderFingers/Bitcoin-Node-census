@@ -1639,11 +1639,11 @@ function renderSpamShare(d) {
   const lb = obj(d.latest_block) ? d.latest_block : null;
   const height = lb ? numOr(lb.height, null) : null;
   const btime = lb ? numOr(lb.time, null) : null;
-  // The first day drawn on the wider population, when the series carries both. Marked with
-  // the same dashing as a release marker and named in the note under the chart.
+  // The first day drawn on the wider population, when the series carries both. Named in
+  // the note under the chart, not drawn: a line there reads as one more release marker.
   // Only ever -1 or one index: sb is "recent" from the chosen switch onward and "good"
   // before it, and when the wider basis has not earned the switch yet no day carries
-  // "recent" at all, so no marker is drawn.
+  // "recent" at all, so the note does not mention a switch.
   let switchIdx = -1, prevBasis = null;
   for (let i = 0; i < days.length; i++) {
     if (!days[i].s) continue;
@@ -1846,13 +1846,6 @@ function drawSpamChart() {
     }
     gi0 = gi1 + 1;
   }
-  // The day the version stack changed population. Drawn across the bottom panel only: the
-  // spam line above is unaffected by it.
-  if (S.switchIdx > 0) {
-    const sx = X(S.switchIdx) - step / 2;
-    svg.appendChild(ssSvg("line", { x1: sx, x2: sx, y1: bot.y, y2: bot.y + bot.h,
-      stroke: "var(--text-2)", "stroke-width": 1.5, "stroke-dasharray": "4 4" }));
-  }
   // small census sample
   if (S.firstS >= 0 && S.smallEnd >= S.firstS) {
     const hx0 = X(S.firstS), hx1 = Math.min(ml + pw, X(S.smallEnd + 1));
@@ -2000,10 +1993,9 @@ function drawSpamChart() {
     : ". ") : "") + "Exact values are in the readout." +
     (S.firstS > 0 ? " No version data before " + days[S.firstS].date + "." : "") +
     (S.switchIdx > 0
-      ? " The dashed line in the lower panel is " + days[S.switchIdx].date +
-        ", where the version shares start counting every node answering rather than only the " +
-        "seeder's rated-good set: pruned nodes enter the stack there, so a band can step at " +
-        "that day. That is a change of measurement, not of adoption."
+      ? " From " + days[S.switchIdx].date + " the version shares count every node answering, " +
+        "pruned nodes included; before that, only the nodes the seeder rated good. A small " +
+        "step on that day is the change of measurement, not of adoption."
       : " The lower panel counts the nodes the seeder rates good, which excludes pruned " +
         "nodes" + (S.spamBasis && S.spamBasis.run > 0
           ? "; the seed has published the same split over every node answering for " +
