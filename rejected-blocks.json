@@ -1,6 +1,6 @@
 {
- "checked_ts": 1798467132,
- "checked_height": 987954,
+ "checked_ts": 1798470735,
+ "checked_height": 987959,
  "since_height": 973440,
  "source": "invalid chain tips listed by two public block explorers, checked hourly; each block decoded by the census",
  "reasons": {
@@ -1013,6 +1013,23 @@
     "2ef57433bc0ab2e967a5c3d5aebd25a56dc1c4cc938dd79ca6e25e0fdc857e45",
     "8b6439151f671f624d4628c8c69753c6e516b3de13c35c8583ecba34f9e6a950",
     "2e1672d76da2e65f713f5176bd44e9ecaabc7dea7e83695a59be4688e78a56c5"
+   ],
+   "early_txids_complete": true
+  },
+  {
+   "height": 987956,
+   "hash": "00000000000000002a64de8ee112c384dc72abac9f341db326e9e923b6890d83",
+   "ts": 1798468859,
+   "reason": "maturity180",
+   "reward_sats": 312897475,
+   "early_txids": [
+    "4d1370b37d3d52672d3e717ef130c8d034c2dbad24492b8cff890ef0f3a0d7eb",
+    "9810ddb7dfc09da9ae61646d7b844546085b29876135157f82282bea794dcb36",
+    "1d3cc624e3b102442caa45b1520c380532f2c0c36ac9225326419a45cbc661ff",
+    "4e782e4961f91378dbeb66d03e5295aa7b62d4db682337df938af989f8349cae",
+    "d0dfd10342beb0e30d2ea36564ea6ebb022e4d3f6da33e26d5fa60c38da5680e",
+    "1cfed7e917b0663626b1d6518a3a271bd9f78cd6f993e458bc9d692fcb275517",
+    "a37834139bc68946dd8d213bbe63b3c5ca68b3ee97980e1b99fd6f5b9f03a8fc"
    ],
    "early_txids_complete": true
   }
