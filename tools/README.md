@@ -130,6 +130,9 @@ clone of this repo, so a push here cannot change what runs on the host.
     say is trusted: block headers, blocks and spent transactions are fetched raw and must hash to
     what was asked for. Only mempool.kilombino.com hands out raw rejected blocks, so while it is
     down new ones wait.
+  - *Paused.* mempool.guide is not asked since 2026-12-30 (`PAUSED` in the script): it stopped
+    answering on 2026-12-27 and now redirects, and its operator revoked his key as compromised. With one site left, a block whose
+    violation we can't find waits. To resume, set `PAUSED = frozenset()`.
   - *Trust.* Published if both sites call the hash invalid, or one does and we found the violation.
     Never if a site that is up has it on its active chain. Everything else waits in `state.json` and
     is logged. Of an invalid branch longer than one block, only blocks with a violation we found.

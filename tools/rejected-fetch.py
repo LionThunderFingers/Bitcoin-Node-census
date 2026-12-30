@@ -56,6 +56,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 SITES = ("https://mempool.guide", "https://mempool.kilombino.com")
+# Sites never asked, by index. A paused site stays in SITES, so "both sites say so" still means two.
+# mempool.guide: no answer since 2026-12-27, now redirects; its operator revoked his key as compromised.
+PAUSED = frozenset({0})
 RAW_SITE = 1              # only this one hands out the raw bytes of a rejected block
 USER_AGENT = "Mozilla/5.0 (compatible; chain-tips-fetch)"
 DEFAULT_DIR = "/var/lib/census-rejected"
@@ -312,10 +315,11 @@ class Net:
     """Paced requests with a cap per run. A site that keeps failing is left alone until the next."""
 
     def __init__(self, opener=http_get, sleep=time.sleep, clock=time.monotonic,
-                 max_requests=MAX_REQUESTS):
+                 max_requests=MAX_REQUESTS, paused=()):
         self.opener, self.sleep, self.clock = opener, sleep, clock
         self.left, self.stop = max_requests, clock() + MAX_SECONDS
-        self.used, self.fails, self.off = 0, [0] * len(SITES), set()
+        self.used, self.fails, self.off = 0, [0] * len(SITES), set(paused)
+        self.paused = frozenset(paused)
         self.lock, self.slot = threading.Lock(), 0.0
 
     def spent(self):
@@ -871,7 +875,7 @@ def read_tips(net, st, now):
     for site in range(len(SITES)):
         raw = net.get(site, "/api/v1/chain-tips", TIPS_CAP)
         if raw is None:
-            log("%s: no chain tips" % SITES[site])
+            log("%s: %s" % (SITES[site], "paused" if site in net.paused else "no chain tips"))
             continue
         try:
             tips = parse_tips(raw)
@@ -1039,7 +1043,7 @@ def do_invalid(net, st, tips, now, save):
 
 
 def run(folder, net=None, now=None, seed=None, empty=False):
-    net, now = net or Net(), int(now or time.time())
+    net, now = net or Net(paused=PAUSED), int(now or time.time())
     os.makedirs(folder, exist_ok=True)
     st = load_state(folder, seed, empty, now)
 
@@ -1071,7 +1075,7 @@ def backfill_txids(folder, net=None, now=None):
     be had, is left as it is and tried again on the next call. One raw block per block; parents
     only until the first early spend if none is known, then the first-input pass, all within the
     run's cap. What is left is carried on by the next call or the hourly run."""
-    net, now = net or Net(), int(now or time.time())
+    net, now = net or Net(paused=PAUSED), int(now or time.time())
     st = load_state(folder, None, False, now)
 
     def save():
@@ -1242,8 +1246,8 @@ def _run_self_test():
     dirs = (os.path.join(tmp, str(i)) for i in range(1000))
     logged = io.StringIO()
 
-    def go(folder, world, now=NOW, cap=MAX_REQUESTS, **kw):
-        net = Net(world, sleep=lambda s: None, max_requests=cap)
+    def go(folder, world, now=NOW, cap=MAX_REQUESTS, paused=(), **kw):
+        net = Net(world, sleep=lambda s: None, max_requests=cap, paused=paused)
         with contextlib.redirect_stderr(logged):
             rc = run(folder, net, now, **kw)
         path = os.path.join(folder, OUT_NAME)
@@ -1397,6 +1401,19 @@ def _run_self_test():
                rows(doc), [(985000, "maturity180", 312500000)])
         w.add(block(985050, [], salt=b"l"), 985050, (0, 1), 11)
         check_("a branch over the limit is left alone", len(rows(go(folder, w, NOW + 7200)[1])), 1)
+
+        # --- a paused site ---
+        w, hsh = one((0, 1), False)
+        folder, doc = fresh(w, paused=(0,))
+        check_("one site paused, violation found: published", rows(doc),
+               [(985000, "maturity180", 312500000)])
+        check_("a paused site is never asked", [u for u in w.log if u.startswith(SITES[0])], [])
+        w, hsh = one((0, 1), False)
+        w.noraw.add(hsh)
+        folder, doc = fresh(w, paused=(0,))
+        check_("one site paused, reason unknown: not published", rows(doc), [])
+        check_("no longer paused: published", rows(go(folder, w, NOW + 3600)[1]),
+               [(985000, "unknown", None)])
 
         # --- raw block or parents missing ---
         w, hsh = one((0, 1), False)
