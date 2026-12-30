@@ -1711,8 +1711,8 @@ function ssFigures(S) {
   const figs = [[ssPc(L.w), "of block space was spam " + when, before(ssAvg(S, week, x => x.w))]];
   if (S.haveCum) {
     const spam = ssSum(L.cum);
-    figs.push([ssSize(spam), "of spam to store on a full archival node",
-      "at least, since " + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + " of all block data" : "") +
+    figs.push([ssSize(spam), "of block space taken by spam",
+      "virtual size, since " + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + " of all block space" : "") +
       " · +" + ssSize(ssSum(L.vb)) + " " + when]);
   }
   if (L.z !== null) {
@@ -2227,10 +2227,10 @@ function ssDailyTable() {
 
 function ssHowTo(S) {
   const full = x => dayLabelFull(new Date(x.date + "T00:00:00Z"));
-  $("ssHowSize").textContent = "Sizes are block weight divided by 4. The real size on disk is at least " +
-    "this, and up to 4 times as much for witness data." + (S.haveCum ? " The total starts on " +
+  $("ssHowSize").textContent = "Sizes are virtual: block weight divided by 4, which counts witness data at a quarter of its " +
+    "real bytes. Spam is mostly witness data, so it takes up more room than this on a node's disk." + (S.haveCum ? " The total starts on " +
     full(S.first) + ", the first graded day" + (S.firstPartial ? " (part of a day)" : "") +
-    ", not at the start of the chain. It is what a full archival node has to store: pruned nodes delete old blocks." : "");
+    ", not at the start of the chain." : "");
   $("ssHowNodes").textContent = !S.groups.length ? "" : (S.switchIdx > 0
     ? "From " + full(S.days[S.switchIdx]) + " the node versions count every BLAKE2b node answering, pruned " +
       "nodes included. Before that they count only the nodes the seeder rated good. A small step on that " +
