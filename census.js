@@ -1504,7 +1504,7 @@ const ssIso = n => new Date(n * 864e5).toISOString().slice(0, 10);
 const ssDate = iso => dayLabel(new Date(iso + "T00:00:00Z"));
 const ssSum = a => a.reduce((p, q) => p + q, 0);
 const ssPc = v => v > 0 && v < 0.05 ? "under 0.1%" : (v < 9.95 ? v.toFixed(1) : Math.round(v)) + "%";
-// Virtual bytes as a plain size, decimal units.
+// Bytes as a plain size, decimal units.
 const ssSize = v => v >= 999.5e6 ? (v / 1e9).toFixed(2) + "\u00a0GB"
   : v >= 999.5e3 ? (v / 1e6).toFixed(v < 9.95e6 ? 1 : 0) + "\u00a0MB"
   : v >= 1000 ? Math.round(v / 1000) + "\u00a0KB" : Math.round(v) + "\u00a0bytes";
@@ -1588,14 +1588,17 @@ function renderSpamShare(d) {
       h = has ? within(r.h, 0, n) : null;
     const t = has ? inOrder(list(r.t, types.length, pct)) : null;
     const tv = t ? inOrder(list(r.tv, types.length, v => within(v, 0, 1e10))) : null;
+    // rb and rt (optional): the day's blocks and each kind's spam in real bytes, as stored on disk
+    const rb = t ? within(r.rb, 1, n * 4e6) : null;
+    const rt = rb !== null ? inOrder(list(r.rt, types.length, v => within(v, 0, rb))) : null;
     // s2 / c2 are the version shares over every node answering; s / c the older rated-good pair.
     // Both are kept: which one is drawn is decided once for the whole series, below.
     const sRecent = list(r.s2, groups.length, pct), sGood = list(r.s, groups.length, pct);
-    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, h, t, tv, sRecent, sGood,
+    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, h, t, tv, rb, rt, sRecent, sGood,
                    cRecent: sRecent && within(r.c2, 1, 1e9), cGood: sGood && within(r.c, 1, 1e9) });
   }
   const seen = [...rows.keys()].sort((a, b) => a - b), lo = seen[0], hi = seen[seen.length - 1];
-  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, h: null, t: null, tv: null,
+  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, h: null, t: null, tv: null, rb: null, rt: null,
                             sRecent: null, sGood: null, cRecent: null, cGood: null };
   if (seen.length && hi - lo < 3000) {
     for (let k = lo; k <= hi; k++) days.push({ date: ssIso(k), ts: k * 86400, ...(rows.get(k) || none) });
@@ -1615,21 +1618,24 @@ function renderSpamShare(d) {
     recent = now;
   });
 
-  // Per day, in stacking order: `sh` the percent of block weight and `vb` the virtual bytes of
-  // each kind, with one more entry at the end for spam on a day that has no split by kind. The
+  // Per day, in stacking order: `sh` the percent of block weight and `vb` the size of each kind,
+  // with one more entry at the end for spam on a day that has no split by kind. The
   // published shares are rounded, so they are scaled to end exactly on the day's total.
+  // Sizes are real bytes when every graded day has them, else virtual for every day, never a mix.
+  const disk = days.every(x => x.w === null || x.rt !== null);
   const blank = kinds.map(() => 0);
   const cum = [...blank, 0];
   let haveCum = true, cumB = 0;
   for (const x of days) {
     x.sh = x.vb = null;
+    x.size = disk ? x.rb : x.b;
     if (x.w !== null) {
       const sum = x.t ? ssSum(x.t) : 0;
       const k = sum > 0 && Math.abs(sum - x.w) <= 0.5 ? x.w / sum : 1;
       x.sh = x.t ? [...x.t.map(v => v * k), 0] : [...blank, x.w];
-      x.vb = x.tv ? [...x.tv, 0] : x.b !== null ? x.sh.map(v => v / 100 * x.b) : null;
+      x.vb = disk ? [...x.rt, 0] : x.tv ? [...x.tv, 0] : x.b !== null ? x.sh.map(v => v / 100 * x.b) : null;
       if (x.vb) x.vb.forEach((v, j) => { cum[j] += v; }); else haveCum = false;
-      cumB += x.b || 0;
+      cumB += x.size || 0;
     }
     x.cum = cum.slice();
     x.cumB = cumB;
@@ -1668,7 +1674,7 @@ function renderSpamShare(d) {
   const lb = obj(d.latest_block) ? d.latest_block : {};
   SPAM_SERIES = {
     days, idx, groups: firstS >= 0 ? groups : [], kinds, colours: ssKindColours(kinds), markers, eras,
-    haveChart, haveB: haveChart && graded.every(x => x.b !== null), haveCum: haveChart && haveCum,
+    disk, haveChart, haveB: haveChart && graded.every(x => x.b !== null), haveCum: haveChart && haveCum,
     firstS, switchIdx, recent, first: graded[0], last: graded[graded.length - 1],
     firstPartial: d.first_partial === true,
     grader: typeof d.grader_version === "string" && /^[A-Za-z0-9.+_-]{1,64}$/.test(d.grader_version)
@@ -1711,8 +1717,8 @@ function ssFigures(S) {
   const figs = [[ssPc(L.w), "of block space was spam " + when, before(ssAvg(S, week, x => x.w))]];
   if (S.haveCum) {
     const spam = ssSum(L.cum);
-    figs.push([ssSize(spam), "of block space taken by spam",
-      "virtual size, since " + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + " of all block space" : "") +
+    figs.push([ssSize(spam), S.disk ? "of spam on a full node's disk" : "of block space taken by spam",
+      (S.disk ? "since " : "virtual size, since ") + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + (S.disk ? " of all block data" : " of all block space") : "") +
       " · +" + ssSize(ssSum(L.vb)) + " " + when]);
   }
   if (L.z !== null) {
@@ -1826,10 +1832,11 @@ function ssBars(S, from, size) {
     const mean = (xs, k) => xs.length && xs.every(x => x[k])
       ? xs[0][k].map((_, j) => ssSum(xs.map(x => x[k][j])) / xs.length) : null;
     out.push({
-      a, b, days: gs.length, n: ssSum(gs.map(x => x.n)), w: ssAvg(S, gs, x => x.w),
+      a, b, n: ssSum(gs.map(x => x.n)), w: ssAvg(S, gs, x => x.w),
       sh: gs.length ? gs[0].sh.map((_, j) => ssAvg(S, gs, x => x.sh[j])) : null,
       vb: mean(gs, "vb"),                                           // average per day
-      size: gs.length && S.haveB ? ssSum(gs.map(x => x.b)) / gs.length : null,
+      size: gs.length && S.haveB ? ssSum(gs.map(x => x.size)) / gs.length : null,
+      full: gs.length && S.haveB ? ssSum(gs.map(x => x.b)) / ssSum(gs.map(x => x.n)) / 1e4 : null,
       z: gs.length && gs.every(x => x.z !== null) ? ssSum(gs.map(x => x.z)) : null,
       cum: ds[ds.length - 1].cum,
       s: mean(vs, "s"), c: vs.length ? vs[vs.length - 1].c : null, small: vs.length > 0 && vs.every(x => x.small)
@@ -2089,7 +2096,7 @@ function ssDetails(S, q) {
     }
     if (lines[lines.length - 1]) lines.push(null);
     lines.push(q.z === null ? [fmt(q.n), "blocks"] : [ssPc(100 * q.z / q.n), "of " + fmt(q.n) + " blocks spam-free"]);
-    if (q.size !== null) lines.push([ssPc(q.size * q.days / q.n / 1e4), "average block fullness"]);
+    if (q.full !== null) lines.push([ssPc(q.full), "average block fullness"]);
   }
   if (q.s) {
     lines.push(null);
@@ -2211,7 +2218,7 @@ function ssDailyTable() {
   const one = v => v === null ? DASH : v.toFixed(1) + "%";
   const cols = [["Spam", x => one(x.w)]];
   if (S.haveCum) cols.push(["Spam size", x => x.vb ? ssSize(ssSum(x.vb)) : DASH], ["Spam so far", x => ssSize(ssSum(x.cum))]);
-  if (S.haveB) cols.push(["Block size", x => x.b === null ? DASH : ssSize(x.b)], ["Block fullness", x => one(x.b && x.b / x.n / 1e4)]);
+  if (S.haveB) cols.push(["Block size", x => x.size === null ? DASH : ssSize(x.size)], ["Block fullness", x => one(x.b && x.b / x.n / 1e4)]);
   cols.push(["Blocks", x => fmt(x.n)]);
   if (S.last.z !== null) cols.push(["Spam-free blocks", x => one(x.z === null ? null : 100 * x.z / x.n)]);
   if (S.last.h !== null) cols.push(["Mostly spam blocks", x => one(x.h === null ? null : 100 * x.h / x.n)]);
@@ -2227,8 +2234,11 @@ function ssDailyTable() {
 
 function ssHowTo(S) {
   const full = x => dayLabelFull(new Date(x.date + "T00:00:00Z"));
-  $("ssHowSize").textContent = "Sizes are virtual: block weight divided by 4, which counts witness data at a quarter of its " +
-    "real bytes. Spam is mostly witness data, so it takes up more room than this on a node's disk." + (S.haveCum ? " The total starts on " +
+  $("ssHowSize").textContent = (S.disk
+    ? "Sizes are real bytes, what a full node stores on disk. The daily percentages are of block weight instead, which " +
+      "counts witness data at a quarter of its bytes. Spam is mostly witness data, so its share of the disk is higher."
+    : "Sizes are virtual: block weight divided by 4, which counts witness data at a quarter of its " +
+      "real bytes. Spam is mostly witness data, so it takes up more room than this on a node's disk.") + (S.haveCum ? " The total starts on " +
     full(S.first) + ", the first graded day" + (S.firstPartial ? " (part of a day)" : "") +
     ", not at the start of the chain." : "");
   $("ssHowNodes").textContent = !S.groups.length ? "" : (S.switchIdx > 0

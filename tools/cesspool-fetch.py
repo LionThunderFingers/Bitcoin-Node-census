@@ -6,9 +6,11 @@ keeps five numeric/hex fields, plus `sewage_by_kind` when present and valid, and
 free text from cesspool reaches the cache, except grader_version after it matches a strict
 pattern. `sewage_by_kind` is {kind id: integer weight}: at most 64 entries, ids matching
 [a-z0-9_-]{1,40}, values ints (not bool) 0..4,000,000, sum <= the block's weight. An invalid map
-drops that key only (the block stays); an absent map caches the block as before. Cache layout:
+drops that key only (the block stays); an absent map caches the block as before. The real sizes in
+bytes, `size` and `sewage_size_by_kind`, are kept as a pair: both valid, next to a valid
+`sewage_by_kind` with the same kinds, or neither. Cache layout:
   CACHE/<n>.json   {"from", "to", "fetched", "blocks": [{height, hash, time, sewage_share, weight
-                    [, sewage_by_kind]}]}
+                    [, sewage_by_kind[, size, sewage_size_by_kind]]}]}
   CACHE/state.json {"grader_version", "last_full_refresh", "tip_height"}
 Normal hourly run = 2 requests (tip + newest batch). Every batch is re-read when grader_version
 changes and once every 24 h (so history gains `sewage_by_kind` by itself after the API starts
@@ -39,6 +41,7 @@ MAX_INVALID_FRAC = 0.10   # more invalid blocks than this in a non-empty batch =
 MIN_BLOCK_TIME = 1231006505  # genesis block
 KEYS = ("height", "hash", "time", "sewage_share", "weight")
 KIND_KEY = "sewage_by_kind"
+SIZE_KEY = "sewage_size_by_kind"
 MAX_KINDS = 64  # cesspool has 43 kind ids plus "unknown"
 
 _HASH = re.compile(r"[0-9a-f]{64}")
@@ -92,6 +95,12 @@ def validate_block(obj, lo, hi, now=None):
         m = validate_kind_map(obj[KIND_KEY], w)
         if m is not None:
             out[KIND_KEY] = m
+            size = obj.get("size")
+            # weight = 3 * bytes without witness data + all bytes, so weight / 4 <= size <= weight
+            if _is_int(size) and size <= w <= 4 * size:
+                r = validate_kind_map(obj.get(SIZE_KEY), size)
+                if r is not None and r.keys() == m.keys():
+                    out["size"], out[SIZE_KEY] = size, r
     return out
 
 
@@ -345,6 +354,28 @@ def _run_self_test():
                           "blocks": [blk(1500, sewage_by_kind={"A": 1})]}).encode()
         check("parse_batch: bad map is not a bad block", len(parse_batch(raw, 1)) == 1)
 
+    def test_sizes():
+        kinds, sizes = {"runes": 4000, "olga": 2000}, {"runes": 1000, "olga": 1900}
+        def got(w=2000000, **kw):
+            return validate_block(blk(1500, **dict(dict(weight=w, size=1000000, sewage_by_kind=kinds,
+                                                        sewage_size_by_kind=sizes), **kw)), 1000, 1999)
+        full = sorted(KEYS + (KIND_KEY, "size", SIZE_KEY))
+        v = got()
+        check("sizes kept", sorted(v) == full and v["size"] == 1000000 and v[SIZE_KEY] == sizes)
+        check("size == weight ok", sorted(got(1000000)) == full)
+        check("size == weight / 4 ok", sorted(got(4000000)) == full)
+        for label, kw in (("size over weight", {"w": 999999}), ("size under weight / 4", {"size": 499999}),
+                          ("size a string", {"size": "1000000"}), ("size a bool", {"size": True}),
+                          ("size a float", {"size": 1e6}), ("size null", {"size": None}),
+                          ("kinds differ", {SIZE_KEY: {"runes": 1000}}), ("map null", {SIZE_KEY: None}),
+                          ("sum over size", {SIZE_KEY: {"runes": 1000000, "olga": 1}}),
+                          ("negative", {SIZE_KEY: {"runes": -1, "olga": 1}})):
+            v = got(**kw)
+            check("bad sizes (%s): both dropped, block and kinds kept" % label,
+                  v is not None and sorted(v) == sorted(KEYS + (KIND_KEY,)))
+        v = got(sewage_by_kind={"BAD": 1})
+        check("no valid kinds: no sizes either", sorted(v) == sorted(KEYS))
+
     def make_opener(table, log):
         def opener(url):
             log.append(url)
@@ -522,7 +553,7 @@ def _run_self_test():
         finally:
             srv.shutdown()
 
-    for t in (test_block_validation, test_kind_map, test_only_numeric_fields_cached, test_bad_responses_leave_cache,
+    for t in (test_block_validation, test_kind_map, test_sizes, test_only_numeric_fields_cached, test_bad_responses_leave_cache,
               test_hourly_run_two_requests, test_regrade_refetches_all, test_daily_refresh,
               test_new_batch_rereads_previous, test_schema_drift_fails_run, test_no_redirects):
         try:

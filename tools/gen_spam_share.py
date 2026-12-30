@@ -37,6 +37,11 @@ the same coverage rule and in the same order: each band's summed sewage weight /
 block space it used in virtual bytes, an integer rounded half up ("other" again takes every
 kind not named in `types`).
 
+Real sizes (additive): `rb`, the summed size in bytes of a day's blocks, and `rt`, each band's
+spam in bytes, in the order of `types`. These are what a full node stores, so `rt` sums to the
+day's spam on disk. Both or neither, and only on a day where every block has cesspool's `size` and
+`sewage_size_by_kind`. Never compare them with `b` and `tv`, which are weight / 4.
+
 Also additive: `b`, a day's whole block size in virtual bytes (summed block weight / 4, rounded
 half up), `z`, how many of its blocks have a sewage share of exactly 0, and `h`, how many have
 one above 0.5 (more than half spam), all only when the day has blocks. Top level, `new_kinds`: [{kind, first, share}], the kinds that turned up in the
@@ -112,6 +117,11 @@ def _valid_block(obj, lo, hi):
         m = _valid_kind_map(obj["sewage_by_kind"], w)
         if m is not None:
             out["sewage_by_kind"] = m
+            size = obj.get("size")
+            if _is_int(size) and size <= w <= 4 * size:
+                r = _valid_kind_map(obj.get("sewage_size_by_kind"), size)
+                if r is not None and r.keys() == m.keys():
+                    out["size"], out["sewage_size_by_kind"] = size, r
     return out
 
 
@@ -248,12 +258,13 @@ def last_24h(blocks):
     return {"blocks": len(win), "share": round(_weighted(win), 4)}
 
 
-def kind_weights(blocks):
+def kind_weights(blocks, key="sewage_by_kind"):
     """{kind id: summed sewage weight} over `blocks`, or None unless EVERY block carries a
-    sewage_by_kind map (partial coverage would understate the shares)."""
+    sewage_by_kind map (partial coverage would understate the shares). With
+    key="sewage_size_by_kind" the sums are bytes."""
     tw = {}
     for b in blocks:
-        m = b.get("sewage_by_kind")
+        m = b.get(key)
         if m is None:
             return None
         for k, v in m.items():
@@ -637,6 +648,10 @@ def build(cache_dir, census_lines, releases=None, tags=None):
             if types and dtw[d] is not None:
                 row["t"] = kind_shares(dtw[d], sum(b["weight"] for b in bs), types)
                 row["tv"] = kind_vbytes(dtw[d], types)
+                real = kind_weights(bs, "sewage_size_by_kind")
+                if real is not None:
+                    row["rb"] = sum(b["size"] for b in bs)
+                    row["rt"] = kind_band_weights(real, types)
         else:
             row["n"] = 0
         def _fold(counts):
@@ -1249,6 +1264,39 @@ def _run_self_test():
         finally:
             shutil.rmtree(d)
 
+    def test_real_sizes():
+        d = tempfile.mkdtemp()
+        try:
+            def mk(h, day, size, kinds, sizes):
+                return dict(blk(h, D0 + day * _DAY + h, 0.5, 1000), size=size, sewage_by_kind=kinds,
+                            sewage_size_by_kind=sizes)
+            many = {k: 10 for k in "abcdefgh"}
+            bl = [mk(1, 0, 400, many, {k: i for i, k in enumerate("abcdefgh")}),
+                  mk(2, 0, 301, {"a": 50}, {"a": 40}),
+                  mk(3, 1, 400, {"a": 50}, {"a": 40}), mk(4, 1, 400, {"a": 50}, {"b": 40}),
+                  mk(5, 2, 1001, {"a": 50}, {"a": 40}), mk(6, 3, 1000, {}, {}),
+                  mk(7, 4, 400, {}, {})]
+            write_batch(d, 0, bl, lo=0, hi=999)
+            out = build(d, [], None, TAGS)
+            r = out["days"]
+            check("rt: same bands as t, rest in other", (out["types"], r[0].get("rt")),
+                  (["a", "b", "c", "d", "e", "f", "other"], [40, 1, 2, 3, 4, 5, 13]))
+            check("rb: summed bytes", r[0].get("rb"), 701)
+            check("one block with other kinds: no rb or rt that day", ("rb" in r[1], "rt" in r[1], "tv" in r[1]),
+                  (False, False, True))
+            check("size over weight: no rb or rt that day", ("rb" in r[2], "rt" in r[2], "tv" in r[2]),
+                  (False, False, True))
+            check("a day without spam", (r[3].get("rb"), r[3].get("rt")), (1000, [0] * 7))
+            # nothing published before may change
+            old = [{k: v for k, v in b.items() if k not in ("size", "sewage_size_by_kind")} for b in bl]
+            write_batch(d, 0, old, lo=0, hi=999)
+            was = build(d, [], None, TAGS)
+            for x in r:
+                x.pop("rb", None), x.pop("rt", None)
+            check("everything else is the same without the sizes", out, was)
+        finally:
+            shutil.rmtree(d)
+
     def test_size_and_clean_blocks():
         d = tempfile.mkdtemp()
         try:
@@ -1319,7 +1367,7 @@ def _run_self_test():
         check("no kind data -> no new_kinds", ("new_kinds" in o, o["types"]), (False, []))
         check("kind data, nothing new -> []", run({})["new_kinds"], [])
 
-    for t in (test_size_and_clean_blocks, test_new_kinds, test_types, test_unsafe_files_skipped, test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
+    for t in (test_real_sizes, test_size_and_clean_blocks, test_new_kinds, test_types, test_unsafe_files_skipped, test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
               test_grouping_and_rounding, test_release_markers, test_full_build,
               test_storage_basis, test_no_cache, test_grader_version_rejected, test_cache_dedupe_and_junk):
         t()
