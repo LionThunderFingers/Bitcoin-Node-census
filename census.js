@@ -1591,14 +1591,16 @@ function renderSpamShare(d) {
     // rb and rt (optional): the day's blocks and each kind's spam in real bytes, as stored on disk
     const rb = t ? within(r.rb, 1, n * 4e6) : null;
     const rt = rb !== null ? inOrder(list(r.rt, types.length, v => within(v, 0, rb))) : null;
+    // f and sf (optional): all fees of the day's blocks and the part paid by spam, in sats
+    const sf = has ? within(r.sf, 0, within(r.f, 0, 21e14) ?? -1) : null, f = sf === null ? null : numOr(r.f, null);
     // s2 / c2 are the version shares over every node answering; s / c the older rated-good pair.
     // Both are kept: which one is drawn is decided once for the whole series, below.
     const sRecent = list(r.s2, groups.length, pct), sGood = list(r.s, groups.length, pct);
-    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, h, t, tv, rb, rt, sRecent, sGood,
+    rows.set(dn, { w, m: has ? pct(r.m) : null, n: has ? n : 0, b, z, h, t, tv, rb, rt, f, sf, sRecent, sGood,
                    cRecent: sRecent && within(r.c2, 1, 1e9), cGood: sGood && within(r.c, 1, 1e9) });
   }
   const seen = [...rows.keys()].sort((a, b) => a - b), lo = seen[0], hi = seen[seen.length - 1];
-  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, h: null, t: null, tv: null, rb: null, rt: null,
+  const days = [], none = { w: null, m: null, n: 0, b: null, z: null, h: null, t: null, tv: null, rb: null, rt: null, f: null, sf: null,
                             sRecent: null, sGood: null, cRecent: null, cGood: null };
   if (seen.length && hi - lo < 3000) {
     for (let k = lo; k <= hi; k++) days.push({ date: ssIso(k), ts: k * 86400, ...(rows.get(k) || none) });
@@ -1671,10 +1673,14 @@ function renderSpamShare(d) {
       ? { kind: r.kind, first: r.first, share: pct(r.share) } : null);
     if (a.every(x => x !== null)) newKinds = a;
   }
+  // half (optional): the fewest blocks that hold half of all spam, and how many blocks there are
+  const ho = obj(d.half) ? within(d.half.of, 1, 1e9) : null, hb = ho === null ? null : within(d.half.blocks, 1, ho);
   const lb = obj(d.latest_block) ? d.latest_block : {};
   SPAM_SERIES = {
     days, idx, groups: firstS >= 0 ? groups : [], kinds, colours: ssKindColours(kinds), markers, eras,
     disk, haveChart, haveB: haveChart && graded.every(x => x.b !== null), haveCum: haveChart && haveCum,
+    haveFees: haveChart && disk && haveCum && graded.every(x => x.f !== null && x.b !== null && x.tv !== null),
+    half: haveChart && disk && hb !== null ? hb / ho : null, pools: haveChart ? ssPools(d.pools) : null,
     firstS, switchIdx, recent, first: graded[0], last: graded[graded.length - 1],
     firstPartial: d.first_partial === true,
     grader: typeof d.grader_version === "string" && /^[A-Za-z0-9.+_-]{1,64}$/.test(d.grader_version)
@@ -1689,11 +1695,44 @@ function renderSpamShare(d) {
   if (!haveChart) return;
   ssAlert(SPAM_SERIES, newKinds);
   ssFigures(SPAM_SERIES);
+  ssMonths(SPAM_SERIES);
+  ssPoolTable(SPAM_SERIES);
   ssEraTable(SPAM_SERIES);
   ssHowTo(SPAM_SERIES);
   ssBind();
   if ($("ssDaily").open) ssDailyTable();
   drawSpamChart();
+}
+
+// pools (optional): the last 30 days per pool, as {name, own, via} with [blocks, bytes, spam
+// bytes] for the blocks the pool built and for those its miners built. One bad entry and the
+// whole table is left out.
+const SS_POOL = /^[A-Za-z0-9][A-Za-z0-9 ._+&()-]{0,39}$/;
+function ssPools(p) {
+  if (!obj(p) || ssDay(p.start) === null || ssDay(p.end) === null || !Array.isArray(p.list) ||
+      !p.list.length || p.list.length > 100) return null;
+  const part = a => {
+    if (!Array.isArray(a) || a.length !== 3) return null;
+    const [n, size, spam] = a.map(v => numOr(v, -1));
+    return n >= 0 && n <= 1e6 && size >= 0 && size <= n * 4e6 && spam >= 0 && spam <= size ? { n, size, spam } : null;
+  };
+  const row = r => {
+    const own = obj(r) ? part(r.own) : null, via = own && part(r.via);
+    return via ? { name: r.name, own, via, n: own.n + via.n, spam: own.spam + via.spam } : null;
+  };
+  const list = p.list.map(r => obj(r) && typeof r.name === "string" && SS_POOL.test(r.name) ? row(r) : null);
+  const rest = row(p.rest);
+  return rest && list.every(Boolean) ? { start: p.start, end: p.end, list, rest } : null;
+}
+
+// Sums over days for the fee figures: bytes on disk, counted (virtual) bytes and fees in sats,
+// each for spam and for everything.
+function ssTotals(days) {
+  const t = { spam: 0, all: 0, vspam: 0, vall: 0, sf: 0, f: 0 };
+  for (const x of days) {
+    t.spam += ssSum(x.vb); t.all += x.size; t.vspam += ssSum(x.tv); t.vall += x.b; t.sf += x.sf; t.f += x.f;
+  }
+  return t;
 }
 
 // Average of f over days, weighted by block size (by block count when the file has no sizes).
@@ -1720,6 +1759,13 @@ function ssFigures(S) {
     figs.push([ssSize(spam), S.disk ? "of spam on a full node's disk" : "of block space taken by spam",
       (S.disk ? "since " : "virtual size, since ") + ssDate(S.first.date) + (S.haveB ? " · " + ssPc(100 * spam / L.cumB) + (S.disk ? " of all block data" : " of all block space") : "") +
       " · +" + ssSize(ssSum(L.vb)) + " " + when]);
+  }
+  if (S.haveFees) {
+    const t = ssTotals(ssGraded(S, 0, li));
+    if (t.f > 0) {
+      figs.push([ssPc(100 * t.sf / t.f), "of all fees came from spam",
+        "since " + ssDate(S.first.date) + ", for " + ssPc(100 * t.spam / t.all) + " of all block data"]);
+    }
   }
   if (L.z !== null) {
     const zs = week.filter(x => x.z !== null), n = ssSum(zs.map(x => x.n));
@@ -2189,7 +2235,82 @@ function ssBind() {
   $("ssDaily").addEventListener("toggle", () => { if ($("ssDaily").open) ssDailyTable(); });
 }
 
+// ---- month by month, and the line under it ----
+function ssMonths(S) {
+  const graded = ssGraded(S, 0, S.days.length - 1), rate = (a, b) => b > 0 ? (a / b).toFixed(2) : DASH;
+  $("ssMonths").hidden = !S.haveFees;
+  if (S.haveFees) {
+    const months = new Map();
+    for (const x of graded) {
+      const k = x.date.slice(0, 7);
+      if (!months.has(k)) months.set(k, []);
+      months.get(k).push(x);
+    }
+    const rows = [...months].map(([k, days]) => {
+      const a = +days[0].date.slice(8), end = days[days.length - 1];
+      const from = days[0] === S.first && a > 1 ? "from the " + a + (a % 10 === 1 && a !== 11 ? "st"
+        : a % 10 === 2 && a !== 12 ? "nd" : a % 10 === 3 && a !== 13 ? "rd" : "th") : "";
+      const open = end === S.last && ssIso(ssDay(end.date) + 1).slice(0, 7) === k ? "so far" : "";
+      return { name: MONTHS[+k.slice(5) - 1] + " " + k.slice(0, 4), note: [from, open].filter(Boolean).join(", "), t: ssTotals(days) };
+    });
+    const max = Math.max(...rows.map(r => r.t.spam), 1);
+    const row = ({ name, note, t }, all) => el("tr", { class: all ? "all" : "" },
+      el("th", { scope: "row" }, name, note ? el("small", null, note) : null),
+      el("td", { class: "n" }, ssSize(t.spam), all ? null
+        : el("i", { class: "ss-mbar", style: "width:" + (100 * t.spam / max).toFixed(1) + "%", "aria-hidden": "true" })),
+      ...[t.all > 0 ? ssPc(100 * t.spam / t.all) : DASH, t.f > 0 ? ssPc(100 * t.sf / t.f) : DASH,
+        rate(t.sf, t.spam), rate(t.f - t.sf, t.all - t.spam)].map(v => el("td", { class: "n" }, v)));
+    const head = (text, note) => el("th", { class: "n", scope: "col" }, text, note ? el("small", null, note) : null);
+    $("ssMonthTable").replaceChildren(
+      el("thead", null, el("tr", null, el("th", { scope: "col" }, "Month"), head("Spam on disk"),
+        head("Share of block data"), head("Share of fees"), head("Spam pays", "sat per byte"), head("The rest pays", "sat per byte"))),
+      el("tbody", null, ...rows.map(r => row(r)), row({ name: "Since the fork", t: ssTotals(graded) }, true)));
+  }
+
+  const text = [];
+  if (S.half !== null) text.push("Half of all spam sits in " + ssPc(100 * S.half) + " of blocks.");
+  // Bytes on disk against counted bytes, for kinds with at least 1% of all spam. The fake
+  // multisig kinds are one method, so they are added up first.
+  if (S.disk && graded.every(x => x.tv)) {
+    const sums = new Map();
+    S.kinds.forEach((g, j) => {
+      if (g === "other" || g === "unknown") return;
+      const k = g.startsWith("fake-multisig") ? "fake-multisig" : g, s = sums.get(k) || { k, disk: 0, v: 0 };
+      s.disk += ssSum(graded.map(x => x.vb[j])); s.v += ssSum(graded.map(x => x.tv[j]));
+      sums.set(k, s);
+    });
+    const spam = ssSum(S.last.cum);
+    const by = [...sums.values()].filter(s => s.v > 0 && s.disk >= spam / 100)
+      .map(s => ({ ...s, x: s.disk / s.v })).sort((a, b) => b.x - a.x);
+    if (by.length && by[0].x >= 1.5) {
+      const same = by.filter(s => s.x < 1.1).sort((a, b) => b.disk - a.disk)[0];
+      text.push(ssKindName(by[0].k) + " takes " + by[0].x.toFixed(1) + " times its counted size on disk" +
+        (same ? ", " + ssKindName(same.k).toLowerCase() + " about the same as counted" : "") + ".");
+    }
+  }
+  $("ssFacts").textContent = text.join(" ");
+}
+
 // ---- the folds ----
+function ssPoolTable(S) {
+  const P = S.pools;
+  $("ssPools").hidden = !P;
+  if (!P) return;
+  $("ssPoolNote").textContent = "Blocks from " + ssDate(P.start) + " to " + ssDate(P.end) + ". With DATUM a miner's own node can " +
+    "pick the transactions, so those blocks are counted apart: the pool did not choose what went in them. " +
+    "Percentages are of block data, in bytes on disk.";
+  const total = ssSum([...P.list, P.rest].map(r => r.spam));
+  const part = p => p.n ? [p.size > 0 ? ssPc(100 * p.spam / p.size) : DASH, el("small", null, fmt(p.n) + (p.n === 1 ? " block" : " blocks"))] : [DASH];
+  const row = (r, name, note) => el("tr", null, el("th", { scope: "row" }, name, note ? el("small", null, note) : null),
+    el("td", { class: "n" }, fmt(r.n)), el("td", { class: "n" }, total > 0 ? ssPc(100 * r.spam / total) : DASH),
+    el("td", { class: "n" }, ...part(r.own)), el("td", { class: "n" }, ...part(r.via)));
+  $("ssPoolTable").replaceChildren(
+    el("thead", null, el("tr", null, el("th", { scope: "col" }, "Pool"), ...["Blocks", "Share of all spam",
+      "Spam in blocks the pool built", "Spam in blocks its miners built"].map(t => el("th", { class: "n", scope: "col" }, t)))),
+    el("tbody", null, ...P.list.map(r => r.name === "DATUM miners" ? row(r, r.name, "pool unknown") : row(r, r.name)),
+      row(P.rest, "Everyone else", "solo miners and small pools")));
+}
+
 // All spam comes from the published release averages; the kinds are worked out from the days,
 // which needs each day's block size.
 function ssEraTable(S) {
@@ -2218,6 +2339,7 @@ function ssDailyTable() {
   const one = v => v === null ? DASH : v.toFixed(1) + "%";
   const cols = [["Spam", x => one(x.w)]];
   if (S.haveCum) cols.push(["Spam size", x => x.vb ? ssSize(ssSum(x.vb)) : DASH], ["Spam so far", x => ssSize(ssSum(x.cum))]);
+  if (S.haveFees) cols.push(["Spam fees", x => one(x.f ? 100 * x.sf / x.f : null)]);
   if (S.haveB) cols.push(["Block size", x => x.size === null ? DASH : ssSize(x.size)], ["Block fullness", x => one(x.b && x.b / x.n / 1e4)]);
   cols.push(["Blocks", x => fmt(x.n)]);
   if (S.last.z !== null) cols.push(["Spam-free blocks", x => one(x.z === null ? null : 100 * x.z / x.n)]);
@@ -2241,6 +2363,18 @@ function ssHowTo(S) {
       "real bytes. Spam is mostly witness data, so it takes up more room than this on a node's disk.") + (S.haveCum ? " The total starts on " +
     full(S.first) + ", the first graded day" + (S.firstPartial ? " (part of a day)" : "") +
     ", not at the start of the chain." : "");
+  let fees = "";
+  if (S.haveFees) {
+    const t = ssTotals(ssGraded(S, 0, S.days.length - 1));
+    if (t.sf > 0 && t.spam > 0 && t.vspam > 0 && t.all > t.spam && t.vall > t.vspam && t.f > t.sf) {
+      const a = t.sf / t.vspam, b = (t.f - t.sf) / (t.vall - t.vspam);
+      fees = "Fees are what transactions paid, without the block reward. Part of the gap in fees per byte is the " +
+        "witness discount, because fees are bid on counted (virtual) bytes. Per counted byte, spam paid " + a.toFixed(2) +
+        " sat and everything else " + b.toFixed(2) + (a < b / 2 ? ", so spam pays less than half even on counted size."
+          : a < b * 0.95 ? ", so spam pays less even on counted size." : ".");
+    }
+  }
+  $("ssHowFees").textContent = fees;
   $("ssHowNodes").textContent = !S.groups.length ? "" : (S.switchIdx > 0
     ? "From " + full(S.days[S.switchIdx]) + " the node versions count every BLAKE2b node answering, pruned " +
       "nodes included. Before that they count only the nodes the seeder rated good. A small step on that " +

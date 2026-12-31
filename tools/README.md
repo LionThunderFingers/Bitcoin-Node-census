@@ -21,8 +21,9 @@ clone of this repo, so a push here cannot change what runs on the host.
 - `cesspool-fetch` (separate, unprivileged) downloads cesspool.lol's per-block grade files
   (`/api/v1/tip.json`, `/api/v1/blocks/<n>.json`) into `/var/lib/census-cesspool/`. It runs as
   system user `census-fetch`, which cannot read the deploy key, `/etc/default/seed-publish` or the
-  site clone. Per block it keeps only `height`, `hash`, `time`, `sewage_share`, `weight`, each
-  validated; no text from cesspool is cached except `grader_version`, pattern-checked. Hourly = 2 requests; a full re-read happens when
+  site clone. Per block it keeps only `height`, `hash`, `time`, `sewage_share`, `weight`, and when
+  valid the kind maps, `size`, `fees`, `sewage_fees`, `pool` and `datum_miner`. The only text cached is
+  `grader_version` and the `pool` name, both pattern-checked. Hourly = 2 requests; a full re-read happens when
   `grader_version` changes and every 24 h, at 2.5 s spacing, all downloads finish before any file is written. On any failure it
   exits 1 and leaves the cache untouched, and `seed-publish` just keeps the previous output.
   `cesspool-fetch --self-test` runs its checks (no network).
@@ -317,12 +318,20 @@ changed a published field's meaning, which the downstream contract forbids.
 | `z` | how many of the day's blocks have a sewage share of exactly 0; omitted when the day has no blocks. |
 | `rb` | total size of the day's blocks in real bytes, as stored on disk; omitted unless every block has cesspool's `size` and `sewage_size_by_kind`. |
 | `rt` | each spam kind's real bytes, same order as `types`; present exactly when `rb` is. |
+| `f` | transaction fees of the day's blocks in sats, without the block reward; omitted unless every block has cesspool's `fees` and `sewage_fees`. |
+| `sf` | the part of `f` paid by spam; present exactly when `f` is. |
 | `h` | how many of the day's blocks have a sewage share above 0.5, so more than half spam; omitted when the day has no blocks. |
 
 and at the top level `new_kinds`, `[{kind, first, share}]`: spam kinds at 0.5% of a day's block weight
 or more within the last 14 complete days (`NEW_KIND_DAYS`) and never above 0.05% before that. It is
 worked out from every kind, because `types` folds the small ones into `other`. Omitted when there is
 no kind data; `census.js` then falls back to its own 7-day check over `types`.
+
+Also at the top level: `half`, `{blocks, of}`, the fewest blocks that hold half of all spam bytes; and
+`pools`, spam per pool over the last 30 complete days (`POOL_DAYS`), with the blocks a pool built (`own`)
+apart from those its miners built with their own DATUM gateways (`via`). Pool names are self-chosen
+tags, so only those with 40 blocks (`POOL_MIN_BLOCKS`) and 1% of the window are published. Either is
+omitted when a block lacks the data, and the page then hides that part.
 
 `s` and `c` are unchanged and still over the rated-good set.
 
