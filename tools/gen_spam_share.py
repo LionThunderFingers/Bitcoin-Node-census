@@ -42,6 +42,12 @@ spam in bytes, in the order of `types`. These are what a full node stores, so `r
 day's spam on disk. Both or neither, and only on a day where every block has cesspool's `size` and
 `sewage_size_by_kind`. Never compare them with `b` and `tv`, which are weight / 4.
 
+Fees (additive): `f`, the summed transaction fees of a day's blocks in sats, and `sf`, the part
+paid by spam. Both or neither, and only on a day where every block has cesspool's pair.
+
+Pools (additive, top level): `pools`, the last POOL_DAYS complete days per pool (see pools()), and
+`half`, how few blocks hold half of all spam bytes (see half_of_spam()).
+
 Also additive: `b`, a day's whole block size in virtual bytes (summed block weight / 4, rounded
 half up), `z`, how many of its blocks have a sewage share of exactly 0, and `h`, how many have
 one above 0.5 (more than half spam), all only when the day has blocks. Top level, `new_kinds`: [{kind, first, share}], the kinds that turned up in the
@@ -49,7 +55,7 @@ last NEW_KIND_DAYS complete days (see new_kinds()). It looks at every kind, beca
 one is folded into "other" and would be invisible in `t`. Absent without any kind data.
 
 Output (stdout): {source, grader_version, latest_block, last24h, first_partial, small_below,
-groups, types, new_kinds, days, releases, eras}. A missing or empty cache is not an error (days: []); an
+groups, types, new_kinds, half, pools, days, releases, eras}. A missing or empty cache is not an error (days: []); an
 unreadable census.jsonl exits non-zero; a missing or unreadable releases.json just means no
 release markers.
 
@@ -84,6 +90,12 @@ _KIND_ID = re.compile(r"[a-z0-9_-]{1,40}")
 MAX_KIND_BANDS = 6        # spam kinds drawn as their own band; the rest fold into "other"
 NEW_KIND_DAYS = 14        # a new kind must have turned up within this many complete days
 NEW_KIND_MIN_HISTORY = 8  # days with a kind split needed before that day, or nothing is "new"
+MAX_FEES = 21 * 10 ** 14   # every coin there can be, in sats
+POOL_DAYS = 30            # complete days in the pool table
+POOL_MIN_BLOCKS = 40      # a pool is named only with this many blocks and 1% of the window's
+_POOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+&()-]{0,39}")
+_NO_POOL = re.compile(r"solo( .*)?|unknown \(.*", re.I)   # one miner's own block, not a pool
+DATUM_NO_POOL = "DATUM miners"   # cesspool's name for DATUM blocks whose pool it does not know
 _BATCH_NAME = re.compile(r"([0-9]{1,7})\.json")
 _PLUMB = re.compile(r"plumb", re.I)
 # first version-looking token (two-digit major, so dates like 11.16.2026 never match)
@@ -122,6 +134,13 @@ def _valid_block(obj, lo, hi):
                 r = _valid_kind_map(obj.get("sewage_size_by_kind"), size)
                 if r is not None and r.keys() == m.keys():
                     out["size"], out["sewage_size_by_kind"] = size, r
+    fees, sf, pool = obj.get("fees"), obj.get("sewage_fees"), obj.get("pool")
+    if _is_int(fees) and _is_int(sf) and 0 <= sf <= fees <= MAX_FEES:
+        out["fees"], out["sewage_fees"] = fees, sf
+    if isinstance(pool, str) and _POOL.fullmatch(pool):
+        out["pool"] = pool
+    if isinstance(obj.get("datum_miner"), bool):
+        out["datum_miner"] = obj["datum_miner"]
     return out
 
 
@@ -341,6 +360,58 @@ def new_kinds(day_kinds, last):
         share = max(tw.get(kind, 0) / w for d, (tw, w) in day_kinds.items() if d >= first)
         out.append({"kind": kind, "first": _iso(first), "share": _pct(share)})
     return sorted(out, key=lambda r: (r["first"], r["kind"]))
+
+
+def _spam_bytes(b):
+    return sum(b["sewage_size_by_kind"].values())
+
+
+def half_of_spam(blocks):
+    """{"blocks", "of"}: the fewest blocks that together hold at least half of all spam bytes, and
+    how many blocks there are. None unless every block has sizes and there is some spam."""
+    if not all("size" in b for b in blocks):
+        return None
+    spam = sorted(map(_spam_bytes, blocks), reverse=True)
+    total, got = sum(spam), 0
+    for i, v in enumerate(spam, 1):
+        got += v
+        if v and got * 2 >= total:
+            return {"blocks": i, "of": len(blocks)}
+    return None
+
+
+def pools(byday, last):
+    """The last POOL_DAYS complete days per pool: {"start", "end", "list": [{"name", "own", "via"}],
+    "rest": {"own", "via"}}, most spam bytes first. `own` and `via` are [blocks, bytes, spam bytes]
+    of the blocks the pool built itself and of those its miners built with their own DATUM
+    gateways, where the pool did not pick the transactions.
+
+    Names are tags that miners choose for themselves, so only one with enough blocks is printed;
+    solo miners, unknown ones and the small ones are summed in `rest`. None unless every block has
+    sizes and `datum_miner`, and at least 90% have a usable name."""
+    days = [d for d in range(last - POOL_DAYS + 1, last + 1) if d in byday]
+    blocks = [b for d in days for b in byday[d]]
+    if not all("size" in b and "datum_miner" in b for b in blocks):
+        return None
+    if sum("pool" not in b for b in blocks) * 10 > len(blocks):
+        return None
+    tally = {}
+    for b in blocks:
+        name = b.get("pool")
+        side = "via" if b["datum_miner"] or name == DATUM_NO_POOL else "own"
+        row = tally.setdefault(name, {"own": [0, 0, 0], "via": [0, 0, 0]})[side]
+        for i, v in enumerate((1, b["size"], _spam_bytes(b))):
+            row[i] += v
+    named, rest = [], {"own": [0, 0, 0], "via": [0, 0, 0]}
+    for name, r in tally.items():
+        n = r["own"][0] + r["via"][0]
+        if name is not None and not _NO_POOL.fullmatch(name) and n >= POOL_MIN_BLOCKS and n * 100 >= len(blocks):
+            named.append({"name": name, "own": r["own"], "via": r["via"]})
+        else:
+            for side in rest:
+                rest[side] = [x + y for x, y in zip(rest[side], r[side])]
+    named.sort(key=lambda r: (-r["own"][2] - r["via"][2], r["name"]))
+    return {"start": _iso(days[0]), "end": _iso(last), "list": named, "rest": rest}
 
 
 def _as_int(v):
@@ -629,6 +700,10 @@ def build(cache_dir, census_lines, releases=None, tags=None):
     types = kind_bands(list(day_kinds.values()))
     if day_kinds:
         out["new_kinds"] = new_kinds(day_kinds, last)
+    for key, v in (("half", half_of_spam([b for bs in byday.values() for b in bs])),
+                   ("pools", pools(byday, last))):
+        if v is not None:
+            out[key] = v
     if types and out["last24h"] is not None:
         win = _last_24h_blocks(blocks)
         tw = kind_weights(win)
@@ -652,6 +727,9 @@ def build(cache_dir, census_lines, releases=None, tags=None):
                 if real is not None:
                     row["rb"] = sum(b["size"] for b in bs)
                     row["rt"] = kind_band_weights(real, types)
+            if all("fees" in b for b in bs):
+                row["f"] = sum(b["fees"] for b in bs)
+                row["sf"] = sum(b["sewage_fees"] for b in bs)
         else:
             row["n"] = 0
         def _fold(counts):
@@ -1297,6 +1375,72 @@ def _run_self_test():
         finally:
             shutil.rmtree(d)
 
+    def test_fees_half_and_pools():
+        d = tempfile.mkdtemp()
+        try:
+            def mk(h, day, spam=0, pool="A", dm=False, fees=10, sf=1):
+                return dict(blk(h, D0 + day * _DAY + h, 0.5, 1000), size=400, sewage_by_kind={"a": spam},
+                            sewage_size_by_kind={"a": spam}, fees=fees, sewage_fees=sf, pool=pool, datum_miner=dm)
+            def run(bl):
+                write_batch(d, 0, bl, lo=0, hi=999)
+                return build(d, [], None, TAGS)
+            end = mk(999, 40)    # the partial day
+            # day 0 is outside the 30 days; days 10 to 39 are in
+            bl = ([mk(0, 0, 300, "Old")] + [mk(h, 10, 100, "A", h % 2 == 0) for h in range(1, 61)]
+                  + [mk(h, 39, 200, "DATUM miners") for h in range(61, 101)]
+                  + [mk(h, 39, 0, "Few") for h in range(101, 140)]
+                  + [mk(h, 39, 50, "Solo bc1qxyz") for h in range(140, 190)]
+                  + [mk(h, 39, 0, "Unknown (bc1q)") for h in range(190, 240)]
+                  + [mk(h, 39, 0, "SOLO", True) for h in range(240, 290)]
+                  + [mk(h, 39, 0, "Soloist") for h in range(290, 330)] + [end])
+            out = run(bl)
+            p = out["pools"]
+            check("pool window", (p["start"], p["end"]), (_iso(20010), _iso(20039)))
+            check("pools: most spam first, own and via apart, small and solo ones left out", p["list"],
+                  [{"name": "DATUM miners", "own": [0, 0, 0], "via": [40, 16000, 8000]},
+                   {"name": "A", "own": [30, 12000, 3000], "via": [30, 12000, 3000]},
+                   {"name": "Soloist", "own": [40, 16000, 0], "via": [0, 0, 0]}])
+            check("pools: everyone else", p["rest"], {"own": [139, 55600, 2500], "via": [50, 20000, 0]})
+            # 300 + 8000 + 6000 + 2500 = 16800; 300 + 40 * 200 = 8300, and one of 100 reaches 8400
+            check("half of all spam", out["half"], {"blocks": 42, "of": 330})
+            check("fees", (out["days"][0]["f"], out["days"][0]["sf"], out["days"][10]["f"]), (10, 1, 600))
+            check("no fees on a day without blocks", "f" in out["days"][1], False)
+            # 40 blocks but under 1% of the window
+            many = [mk(h, 39) for h in range(1, 960)] + [end]
+            check("one pool with everything", len(run(many)["pools"]["list"]), 1)
+            old_min, globals()["POOL_MIN_BLOCKS"] = POOL_MIN_BLOCKS, 1
+            check("under 1% of the blocks: not named",
+                  [r["name"] for r in run(many[:-1] + [mk(h, 39, 0, "B") for h in range(960, 969)] + [end])["pools"]["list"]],
+                  ["A"])
+            globals()["POOL_MIN_BLOCKS"] = old_min
+
+            def without(b, *keys):
+                return {k: v for k, v in b.items() if k not in keys}
+            def has(o):
+                return ("pools" in o, "half" in o, "f" in o["days"][39], "sf" in o["days"][39], "f" in o["days"][10])
+            for label, x, want in (
+                    ("one block without fees", without(bl[100], "fees"), (True, True, False, False, True)),
+                    ("spam fees over fees", dict(bl[100], sewage_fees=11), (True, True, False, False, True)),
+                    ("fees a bool", dict(bl[100], fees=True), (True, True, False, False, True)),
+                    ("one block without a size", without(bl[100], "size"), (False, False, True, True, True)),
+                    ("datum_miner not a bool", dict(bl[100], datum_miner=1), (False, True, True, True, True)),
+                    ("one bad pool name", dict(bl[100], pool="<b>"), (True, True, True, True, True))):
+                got = run(bl[:100] + [x] + bl[101:])
+                check(label, has(got), want)
+            check("a bad name never gets out", "<b>" in json.dumps(got), False)
+            bad = [dict(b, pool="<b>") if b["height"] in range(290, 324) else b for b in bl]
+            check("over 10% without a usable name: no pools", "pools" in run(bad), False)
+            check("no spam: no half", "half" in run([mk(h, 39) for h in range(5)] + [end]), False)
+            # nothing published before may change
+            was = run([without(b, "fees", "sewage_fees", "pool", "datum_miner") for b in bl])
+            check("nothing new without the new inputs", ("pools" in was, any("f" in x for x in was["days"])), (False, False))
+            out.pop("pools")
+            for x in out["days"]:
+                x.pop("f", None), x.pop("sf", None)
+            check("everything else is the same without the new inputs", out, was)
+        finally:
+            shutil.rmtree(d)
+
     def test_size_and_clean_blocks():
         d = tempfile.mkdtemp()
         try:
@@ -1367,7 +1511,7 @@ def _run_self_test():
         check("no kind data -> no new_kinds", ("new_kinds" in o, o["types"]), (False, []))
         check("kind data, nothing new -> []", run({})["new_kinds"], [])
 
-    for t in (test_real_sizes, test_size_and_clean_blocks, test_new_kinds, test_types, test_unsafe_files_skipped, test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
+    for t in (test_real_sizes, test_fees_half_and_pools, test_size_and_clean_blocks, test_new_kinds, test_types, test_unsafe_files_skipped, test_corrupt_cache_exit, test_weighted_share, test_partial_day_excluded,
               test_grouping_and_rounding, test_release_markers, test_full_build,
               test_storage_basis, test_no_cache, test_grader_version_rejected, test_cache_dedupe_and_junk):
         t()

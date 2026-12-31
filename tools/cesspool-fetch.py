@@ -2,15 +2,18 @@
 """Fetch cesspool.lol per-block grade files into a validated, sanitised cache.
 
 Runs unprivileged (system user census-fetch) and writes only the cache directory. Per block it
-keeps five numeric/hex fields, plus `sewage_by_kind` when present and valid, and nothing else; no
-free text from cesspool reaches the cache, except grader_version after it matches a strict
-pattern. `sewage_by_kind` is {kind id: integer weight}: at most 64 entries, ids matching
+keeps five numeric/hex fields, plus the optional ones below when present and valid, and nothing
+else. The only text from cesspool that reaches the cache is grader_version and the `pool` name,
+each after it matches a strict pattern. `sewage_by_kind` is {kind id: integer weight}: at most 64 entries, ids matching
 [a-z0-9_-]{1,40}, values ints (not bool) 0..4,000,000, sum <= the block's weight. An invalid map
 drops that key only (the block stays); an absent map caches the block as before. The real sizes in
 bytes, `size` and `sewage_size_by_kind`, are kept as a pair: both valid, next to a valid
-`sewage_by_kind` with the same kinds, or neither. Cache layout:
+`sewage_by_kind` with the same kinds, or neither. `fees` and `sewage_fees` (sats) are a pair too.
+`pool` is a self-chosen coinbase tag, so treat it as a stranger's words; `datum_miner` is true when
+a miner's own DATUM gateway built the block. Cache layout:
   CACHE/<n>.json   {"from", "to", "fetched", "blocks": [{height, hash, time, sewage_share, weight
-                    [, sewage_by_kind[, size, sewage_size_by_kind]]}]}
+                    [, sewage_by_kind[, size, sewage_size_by_kind]]
+                    [, fees, sewage_fees][, pool][, datum_miner]}]}
   CACHE/state.json {"grader_version", "last_full_refresh", "tip_height"}
 Normal hourly run = 2 requests (tip + newest batch). Every batch is re-read when grader_version
 changes and once every 24 h (so history gains `sewage_by_kind` by itself after the API starts
@@ -42,11 +45,13 @@ MIN_BLOCK_TIME = 1231006505  # genesis block
 KEYS = ("height", "hash", "time", "sewage_share", "weight")
 KIND_KEY = "sewage_by_kind"
 SIZE_KEY = "sewage_size_by_kind"
+MAX_FEES = 21 * 10 ** 14  # every coin there can be, in sats
 MAX_KINDS = 64  # cesspool has 43 kind ids plus "unknown"
 
 _HASH = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
 _KIND_ID = re.compile(r"[a-z0-9_-]{1,40}")
+_POOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+&()-]{0,39}")
 
 
 def _is_int(v):
@@ -70,8 +75,8 @@ def validate_kind_map(m, weight):
 
 
 def validate_block(obj, lo, hi, now=None):
-    """The kept fields of a block, or None if anything is off. Extra keys are dropped, except a
-    valid `sewage_by_kind` (an invalid one is dropped alone). `time` must lie in [genesis, now + 2 h]."""
+    """The kept fields of a block, or None if a required one is off. The optional ones are kept when
+    valid and dropped alone when not; anything else is dropped. `time` must lie in [genesis, now + 2 h]."""
     if now is None:
         now = time.time()
     if not isinstance(obj, dict):
@@ -101,6 +106,13 @@ def validate_block(obj, lo, hi, now=None):
                 r = validate_kind_map(obj.get(SIZE_KEY), size)
                 if r is not None and r.keys() == m.keys():
                     out["size"], out[SIZE_KEY] = size, r
+    fees, sf, pool = obj.get("fees"), obj.get("sewage_fees"), obj.get("pool")
+    if _is_int(fees) and _is_int(sf) and 0 <= sf <= fees <= MAX_FEES:
+        out["fees"], out["sewage_fees"] = fees, sf
+    if isinstance(pool, str) and _POOL.fullmatch(pool):
+        out["pool"] = pool
+    if isinstance(obj.get("datum_miner"), bool):
+        out["datum_miner"] = obj["datum_miner"]
     return out
 
 
@@ -376,6 +388,25 @@ def _run_self_test():
         v = got(sewage_by_kind={"BAD": 1})
         check("no valid kinds: no sizes either", sorted(v) == sorted(KEYS))
 
+    def test_fees_and_pool():
+        def got(**kw):
+            return validate_block(blk(1500, **kw), 1000, 1999)
+        def extra(v):
+            return {k: x for k, x in v.items() if k not in KEYS} if v else v
+        good = {"fees": 900, "sewage_fees": 100, "pool": "B2Pool", "datum_miner": False}
+        check("fees, pool and datum_miner kept", extra(got(**good)) == good)
+        for f, s in ((0, 0), (5, 5), (MAX_FEES, 0)):
+            check("fees %d/%d ok" % (f, s), extra(got(fees=f, sewage_fees=s)) == {"fees": f, "sewage_fees": s})
+        for f, s in ((5, 6), (5, -1), (MAX_FEES + 1, 0), ("5", 1), (5, "1"), (True, 0), (5, False),
+                     (5.0, 1), (5, None), (None, 1)):
+            check("bad fees %r/%r: both dropped, block kept" % (f, s), extra(got(fees=f, sewage_fees=s)) == {})
+        for p in ("a", "7", "DATUM miners", "Unknown (bc1ql67grjxw)", "Pow.re", "A" * 40, "x+y & z_1-2"):
+            check("pool %r ok" % p, extra(got(pool=p)) == {"pool": p})
+        for p in ("", " a", ".a", "A" * 41, "<img src=x>", "a\n", "a/b", "M*A*S*H", "caf\u00e9", "a\u202eb", 5, None, ["a"]):
+            check("bad pool %a: dropped, block kept" % (p,), extra(got(pool=p)) == {})
+        for x in (0, 1, "true", None):
+            check("bad datum_miner %r: dropped, block kept" % (x,), extra(got(datum_miner=x)) == {})
+
     def make_opener(table, log):
         def opener(url):
             log.append(url)
@@ -553,7 +584,7 @@ def _run_self_test():
         finally:
             srv.shutdown()
 
-    for t in (test_block_validation, test_kind_map, test_sizes, test_only_numeric_fields_cached, test_bad_responses_leave_cache,
+    for t in (test_block_validation, test_kind_map, test_sizes, test_fees_and_pool, test_only_numeric_fields_cached, test_bad_responses_leave_cache,
               test_hourly_run_two_requests, test_regrade_refetches_all, test_daily_refresh,
               test_new_batch_rereads_previous, test_schema_drift_fails_run, test_no_redirects):
         try:
