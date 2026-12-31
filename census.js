@@ -2297,7 +2297,8 @@ function ssPoolTable(S) {
   $("ssPools").hidden = !P;
   if (!P) return;
   $("ssPoolNote").textContent = "Blocks from " + ssDate(P.start) + " to " + ssDate(P.end) + ". With DATUM a miner's own node can " +
-    "pick the transactions, so those blocks are counted apart: the pool did not choose what went in them. " +
+    "pick the transactions, so those blocks are counted apart: the pool usually did not choose what went in them. " +
+    "A pool that runs its own gateway can look the same from outside, so the split is not exact. " +
     "Percentages are of block data, in bytes on disk.";
   const total = ssSum([...P.list, P.rest].map(r => r.spam));
   const part = p => p.n ? [p.size > 0 ? ssPc(100 * p.spam / p.size) : DASH, el("small", null, fmt(p.n) + (p.n === 1 ? " block" : " blocks"))] : [DASH];
